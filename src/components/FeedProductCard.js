@@ -12,7 +12,6 @@ import {
   ActivityIndicator,
   Dimensions,
   Image,
-  ImageBackground,
   Keyboard,
   Modal,
   Platform,
@@ -978,7 +977,7 @@ export const FeedProductCard = memo(function FeedProductCard({
         </Pressable>
       ) : (
         <Pressable onPress={openProduct} style={styles.mediaWrap}>
-          <ImageBackground
+          <Image
             source={require("../../assets/placeholder/placeholder.png")}
             style={[styles.mediaGridSingle, styles.mediaSingle]}
             resizeMode="cover"

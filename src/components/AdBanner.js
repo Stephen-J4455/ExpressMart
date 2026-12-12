@@ -3,7 +3,6 @@ import {
   View,
   Text,
   Image,
-  ImageBackground,
   Pressable,
   Modal,
   StyleSheet,
@@ -18,6 +17,21 @@ import { useAds } from "../context/AdsContext";
 import { useResponsive } from "../hooks/useResponsive";
 import { useAppStyles } from "../hooks/useAppStyles";
 import { radius } from "../theme/colors";
+
+function AdBackdrop({ source, style, imageStyle, children }) {
+  return (
+    <View style={style}>
+      {source && (
+        <Image
+          source={source}
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, imageStyle]}
+        />
+      )}
+      {children}
+    </View>
+  );
+}
 
 const { width } = Dimensions.get("window");
 
@@ -197,7 +211,7 @@ export const AdBanner = ({ ad, onClose, flush = false }) => {
 
   if (ad.use_image_as_bg) {
     return (
-      <ImageBackground
+      <AdBackdrop
         source={ad.image_url ? { uri: ad.image_url } : undefined}
         style={[
           styles.bannerContainer,
@@ -248,7 +262,7 @@ export const AdBanner = ({ ad, onClose, flush = false }) => {
             <Ionicons name="arrow-forward" size={16} color="#fff" />
           </Pressable>
         </View>
-      </ImageBackground>
+      </AdBackdrop>
     );
   }
 
@@ -325,7 +339,7 @@ export const AdCard = ({ ad, flush = false }) => {
   if (ad.use_image_as_bg) {
     return (
       <Pressable onPress={handlePress}>
-        <ImageBackground
+        <AdBackdrop
           source={ad.image_url ? { uri: ad.image_url } : undefined}
           style={[
             styles.card,
@@ -387,7 +401,7 @@ export const AdCard = ({ ad, flush = false }) => {
               </Text>
             </View>
           </View>
-        </ImageBackground>
+        </AdBackdrop>
       </Pressable>
     );
   }
@@ -503,7 +517,7 @@ export const AdCarousel = ({ ads, flush = false }) => {
 
           if (ad.use_image_as_bg) {
             return (
-              <ImageBackground
+              <AdBackdrop
                 key={ad.id}
                 source={ad.image_url ? { uri: ad.image_url } : undefined}
                 style={[
@@ -568,7 +582,7 @@ export const AdCarousel = ({ ads, flush = false }) => {
                     </Text>
                   </Pressable>
                 </Pressable>
-              </ImageBackground>
+              </AdBackdrop>
             );
           }
 
@@ -721,7 +735,7 @@ export const AdCarousel = ({ ads, flush = false }) => {
 
           if (ad.use_image_as_bg) {
             return (
-              <ImageBackground
+              <AdBackdrop
                 key={key}
                 source={ad.image_url ? { uri: ad.image_url } : undefined}
                 style={[
@@ -786,7 +800,7 @@ export const AdCarousel = ({ ads, flush = false }) => {
                     </Text>
                   </Pressable>
                 </Pressable>
-              </ImageBackground>
+              </AdBackdrop>
             );
           }
 

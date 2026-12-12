@@ -19,6 +19,7 @@ import {
 } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { supabase } from "../lib/supabase";
+import { shareUserPresence } from "../lib/userPresence";
 import { useAuth } from "../context/AuthContext";
 import { useChat } from "../context/ChatContext";
 import { useToast } from "../context/ToastContext";
@@ -113,7 +114,6 @@ export const SellerChatScreen = ({
   );
   const flatListRef = useRef(null);
   const customerLastSeenChannelRef = useRef(null);
-  const presenceChannelRef = useRef(null);
   const isNearBottomRef = useRef(true);
   const didInitialAutoScrollRef = useRef(false);
   const instanceIdRef = useRef(
@@ -145,15 +145,10 @@ export const SellerChatScreen = ({
       fetchMessages();
       fetchCustomerLastSeen();
       setupCustomerLastSeenSubscription();
-      setupPresence();
       return () => {
         if (customerLastSeenChannelRef.current) {
           supabase.removeChannel(customerLastSeenChannelRef.current);
           customerLastSeenChannelRef.current = null;
-        }
-        if (presenceChannelRef.current) {
-          supabase.removeChannel(presenceChannelRef.current);
-          presenceChannelRef.current = null;
         }
       };
     }
@@ -222,7 +217,7 @@ export const SellerChatScreen = ({
     const customerId = conversation?.user?.id || conversation?.user_id;
     if (!customerId) return;
     const channel = supabase
-      .channel(`customer-last-seen:${customerId}`)
+      .channel(`customer-last-seen:${customerId}-${instanceIdRef.current}`)
       .on(
         "postgres_changes",
         {
@@ -237,36 +232,25 @@ export const SellerChatScreen = ({
     customerLastSeenChannelRef.current = channel;
   };
 
-  const setupPresence = () => {
-    const customerId = conversation?.user?.id || conversation?.user_id;
-    if (!customerId) return;
-    // Include the component instance so Supabase never reuses an already
-    // subscribed channel when the conversation changes.
-    const channel = supabase.channel(
-      `presence:user:${customerId}`,
-    );
-    const syncCustomerPresence = () => {
-      const state = channel.presenceState();
-      const isCustomerCurrentlyOnline = Object.values(state).some((presences) =>
-        presences.some((presence) => presence.actor_type === "user"),
-      );
-      setCustomerOnline(isCustomerCurrentlyOnline);
-      if (!isCustomerCurrentlyOnline) fetchCustomerLastSeen();
+  const presenceUserId = conversation?.user?.id || conversation?.user_id;
+  useEffect(() => {
+    if (!conversationId || !presenceUserId) return;
+    const release = shareUserPresence(supabase, presenceUserId, {
+      onChange(online) {
+        setCustomerOnline(online);
+        if (!online) void fetchCustomerLastSeen();
+      },
+    });
+    return () => {
+      release();
+      setCustomerOnline(false);
     };
-    channel
-      .on("presence", { event: "sync" }, syncCustomerPresence)
-      .on("presence", { event: "join" }, syncCustomerPresence)
-      .on("presence", { event: "leave" }, syncCustomerPresence)
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") syncCustomerPresence();
-      });
-    presenceChannelRef.current = channel;
-  };
+  }, [conversationId, presenceUserId]);
 
   const setupRealtimeSubscription = () => {
     if (!conversation) return;
     return supabase
-      .channel(`seller-chat-${conversation.id}`)
+      .channel(`seller-chat-${conversation.id}-${instanceIdRef.current}`)
       .on(
         "postgres_changes",
         {

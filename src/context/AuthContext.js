@@ -9,6 +9,7 @@ import {
 import { AppState, Platform } from "react-native";
 import * as Linking from "expo-linking";
 import { callEdgeFunction, supabase } from "../lib/supabase";
+import { shareUserPresence } from "../lib/userPresence";
 import {
   WEB_AUTH_CALLBACK_URL,
   WEB_PASSWORD_RESET_URL,
@@ -61,57 +62,27 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const stopPresence = useCallback(
-    async (userId, recordLastSeen = true) => {
-      if (recordLastSeen) {
+    async (userId) => {
+      if (!userId) return;
+      const current = presenceChannelRef.current;
+      if (current && current.userId === userId) {
+        presenceChannelRef.current = null;
+        await Promise.all([current.release(), updateLastSeen(userId)]);
+      } else {
         await updateLastSeen(userId);
       }
-
-      if (!presenceChannelRef.current) return;
-
-      try {
-        await presenceChannelRef.current.untrack();
-      } catch (error) {
-        // Presence untrack failures are non-fatal; continue to cleanup
-      }
-
-      supabase.removeChannel(presenceChannelRef.current);
-      presenceChannelRef.current = null;
     },
     [updateLastSeen],
   );
 
-  const startPresence = useCallback(
-    async (userId) => {
-      if (!supabase || !userId) return;
-
-      const currentTopic = `presence:user:${userId}`;
-      if (presenceChannelRef.current?.topic === currentTopic) return;
-
-      await stopPresence(userId, false);
-
-      const channel = supabase.channel(currentTopic, {
-        config: { presence: { key: String(userId) } },
-      });
-
-      channel.subscribe(async (status) => {
-        if (status === "SUBSCRIBED") {
-          try {
-            await channel.track({
-              actor_id: userId,
-              actor_type: "user",
-              app_state: "active",
-              online_at: new Date().toISOString(),
-            });
-          } catch (error) {
-            // Presence track failures are non-fatal; continue without disrupting the session
-          }
-        }
-      });
-
-      presenceChannelRef.current = channel;
-    },
-    [stopPresence],
-  );
+  const startPresence = useCallback((userId) => {
+    if (!supabase || !userId || presenceChannelRef.current?.userId === userId) return;
+    presenceChannelRef.current?.release();
+    presenceChannelRef.current = {
+      userId,
+      release: shareUserPresence(supabase, userId, { publish: true }),
+    };
+  }, []);
 
   const fetchProfile = useCallback(
     async (userId, { retried = false } = {}) => {

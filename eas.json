@@ -19,6 +19,7 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "environment": "preview",
       "env": {
         "pnpm_config_pm_on_fail": "ignore",
         "EXPO_ROUTER_DISABLE_RN_NAVIGATION_CHECK": "1"
@@ -30,6 +31,7 @@
     "production": {
       "autoIncrement": true,
       "channel": "production",
+      "environment": "production",
       "env": {
         "pnpm_config_pm_on_fail": "ignore",
         "EXPO_ROUTER_DISABLE_RN_NAVIGATION_CHECK": "1"

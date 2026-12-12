@@ -29,6 +29,7 @@ import {
 const CARD_WIDTH = Math.min(Dimensions.get("window").width * 0.65, 260);
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { supabase } from "../lib/supabase";
+import { shareUserPresence } from "../lib/userPresence";
 import { useAuth } from "../context/AuthContext";
 import { useChat } from "../context/ChatContext";
 import { useToast } from "../context/ToastContext";
@@ -94,7 +95,6 @@ export const ChatScreen = ({ route, navigation, seller }) => {
   const [inputHeight, setInputHeight] = useState(72);
   // keyboardVisible state removed; not needed for padding logic
   const flatListRef = useRef(null);
-  const presenceChannelRef = useRef(null);
   const sellerLastSeenChannelRef = useRef(null);
   const isNearBottomRef = useRef(true);
   const didInitialAutoScrollRef = useRef(false);
@@ -222,10 +222,6 @@ export const ChatScreen = ({ route, navigation, seller }) => {
     if (user && sellerData) {
       initializeChat();
     }
-
-    return () => {
-      presenceChannelRef.current = null;
-    };
   }, [user, sellerData]);
 
   useEffect(() => {
@@ -246,32 +242,14 @@ export const ChatScreen = ({ route, navigation, seller }) => {
   useEffect(() => {
     if (!conversation || !sellerUserId) return undefined;
 
-    const channel = supabase.channel(
-      `presence:user:${sellerUserId}`,
-    );
-    const syncSellerPresence = () => {
-      const state = channel.presenceState();
-      const isSellerCurrentlyOnline = Object.values(state).some((presences) =>
-        presences.some((presence) => presence.actor_type === "user"),
-      );
-      setSellerOnline(isSellerCurrentlyOnline);
-      if (!isSellerCurrentlyOnline) void fetchSellerLastSeen();
-    };
-
-    channel
-      .on("presence", { event: "sync" }, syncSellerPresence)
-      .on("presence", { event: "join" }, syncSellerPresence)
-      .on("presence", { event: "leave" }, syncSellerPresence)
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") syncSellerPresence();
-      });
-
-    presenceChannelRef.current = channel;
+    const release = shareUserPresence(supabase, sellerUserId, {
+      onChange(online) {
+        setSellerOnline(online);
+        if (!online) void fetchSellerLastSeen();
+      },
+    });
     return () => {
-      supabase.removeChannel(channel);
-      if (presenceChannelRef.current === channel) {
-        presenceChannelRef.current = null;
-      }
+      release();
       setSellerOnline(false);
     };
   }, [conversation?.id, sellerUserId]);

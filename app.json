@@ -151,9 +151,7 @@
       [
         "expo-router",
         {
-          "origin": "https://tagitshop.online",
-          "unstable_useServerRendering": true,
-          "unstable_useServerDataLoaders": true
+          "origin": "https://tagitshop.online"
         }
       ],
       "expo-image",
