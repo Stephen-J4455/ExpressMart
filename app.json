@@ -6,6 +6,15 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "expressmart",
+    "updates": {
+      "url": "https://u.expo.dev/aac19ddf-69df-45d7-a714-78f42558b146",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
     "experiments": {
       "baseUrl": "/"
     },
