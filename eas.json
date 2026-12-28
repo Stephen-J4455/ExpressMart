@@ -32,6 +32,9 @@
       "autoIncrement": true,
       "channel": "production",
       "environment": "production",
+      "android": {
+        "gradleCommand": ":app:bundleRelease --no-parallel --max-workers=2"
+      },
       "env": {
         "pnpm_config_pm_on_fail": "ignore",
         "EXPO_ROUTER_DISABLE_RN_NAVIGATION_CHECK": "1"
