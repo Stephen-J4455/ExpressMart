@@ -23,6 +23,8 @@ begin
  perform set_config('test.uid',adm,true);
  perform service_action('moderate',l);
  perform service_action('rates','{"commission":10,"premium":15,"featured":20,"sponsored":10,"verification":30}');
+ assert (select commission=10 and premium=15 and featured=20 and sponsored=10 and verification=30
+         from express_service_settings where singleton is true);
  perform set_config('test.uid',c,true);
  select min(t) into slot from service_slots((l->>'service_id')::uuid,current_date+1) t;
  assert slot is not null;
@@ -87,6 +89,31 @@ begin
  assert (service_metrics()->>'Commission_GHS')::numeric=8;
  assert (service_metrics()->>'Upgrades_GHS')::numeric=75;
  assert (select count(*)=1 from express_service_plans where premium_until>now() and verification='requested');
+ declare
+   item uuid := (select id from express_services where status='active' limit 1);
+   original timestamptz := (select featured_until from express_services where id=item);
+ begin
+   perform manage_service_upgrade(item,'featured',true,original);
+   assert (select featured_until=original+interval '7 days' from express_services where id=item);
+   begin
+     perform manage_service_upgrade(item,'featured',false,original);
+     raise exception 'Stale update allowed';
+   exception when raise_exception then assert sqlerrm='Upgrade changed. Refresh before trying again.';
+   end;
+   perform manage_service_upgrade(item,'sponsored',false,(select sponsored_until from express_services where id=item));
+   assert (select sponsored_until is null from express_services where id=item);
+   perform manage_service_upgrade(item,'sponsored',true,null);
+   assert (select sponsored_until=now()+interval '7 days' from express_services where id=item);
+   perform manage_service_upgrade(item,'premium',true,(select premium_until from express_service_plans));
+   assert (select premium_until=now()+interval '60 days' and verification='requested' from express_service_plans);
+   assert (service_metrics()->>'Upgrades_GHS')::numeric=75;
+   begin
+     perform set_config('test.uid','00000000-0000-0000-0000-000000000002',true);
+     perform manage_service_upgrade(item,'premium',true,null);
+     raise exception 'Non-admin grant allowed';
+   exception when raise_exception then assert sqlerrm='Access denied';
+   end;
+ end;
  perform service_action('moderate_review',req||'{"hidden":true}'::jsonb);
  perform service_action('verify_provider','{"seller_id":"10000000-0000-0000-0000-000000000001","decision":"approved"}');
 end $$;

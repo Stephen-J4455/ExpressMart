@@ -1,5 +1,5 @@
 import { Directions } from "../../maps/Location";
-import {Trip} from "../../maps/Trip";
+import { Trip } from "../../maps/Trip";
 import { useState } from "react";
 import { FlatList, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
@@ -49,11 +49,16 @@ async function loadBookings(user, provider, bookingId) {
           .select("reference,booking_id,status")
           .eq("payer", user.id)
           .eq("purpose", "booking")
-          .eq("status", "pending"),
+          .in("status", ["pending", "refund_pending"]),
       );
   return rows.map((b) => ({
     ...b,
-    pending: payments.find((p) => p.booking_id === b.id),
+    pending: payments.find(
+      (p) => p.booking_id === b.id && p.status === "pending",
+    ),
+    refund: payments.find(
+      (p) => p.booking_id === b.id && p.status === "refund_pending",
+    ),
   }));
 }
 export function Bookings({ route, navigation: nav }) {
@@ -141,6 +146,7 @@ function Booking({ b, provider, refresh, inline }) {
   const nav = useNavigation(),
     { user } = useAuth(),
     { run, working } = useTask();
+  const [cancelConfirm, setCancelConfirm] = useState(false);
   const [amount, setAmount] = useState(""),
     [note, setNote] = useState(""),
     [reason, setReason] = useState(""),
@@ -179,8 +185,26 @@ function Booking({ b, provider, refresh, inline }) {
         {b.status.toUpperCase()} · {b.mode}
       </T>
       <T big>{b.title}</T>
-      {!!b.travel_fee&&<T>Travel · {money(b.travel_fee)} added to the agreed price</T>}
-      {!inline&&b.mode==="Home visit"&&(b.status==="confirmed"?<Trip kind="visit" job={b.id} provider={provider} destination={b.visit_pin}/>:<Directions pin={b.visit_pin}/>)}
+      {!!b.travel_fee && (
+        <T>
+          Travel · {money(b.travel_fee)}{" "}
+          {b.fee_only
+            ? "payable directly to provider"
+            : "added to the agreed price"}
+        </T>
+      )}
+      {!inline &&
+        b.mode === "Home visit" &&
+        (b.status === "confirmed" ? (
+          <Trip
+            kind="visit"
+            job={b.id}
+            provider={provider}
+            destination={b.visit_pin}
+          />
+        ) : (
+          <Directions pin={b.visit_pin} />
+        ))}
       <T bold>
         {dayText(b.starts_at)} · {timeText(b.starts_at)}–{timeText(b.ends_at)}{" "}
         GMT
@@ -203,12 +227,67 @@ function Booking({ b, provider, refresh, inline }) {
           ))}
         </Row>
       )}
-      {b.amount != null && (
+      {b.fee_only && (
+        <>
+          <T bold>
+            Tagit booking fee · {money(b.amount)} ·{" "}
+            {b.paid > 0 ? "Paid" : b.provider_cancelled ? "Refunded" : "Unpaid"}
+          </T>
+          <T muted>
+            {provider
+              ? "Collect the service price and travel directly after the job. Tagit keeps only the booking fee."
+              : "Pay the provider separately after the job. The Tagit fee is not a deposit."}
+          </T>
+          {provider && b.status === "confirmed" && b.paid > 0 && (
+            <Btn
+              secondary
+              disabled={working}
+              onPress={() =>
+                cancelConfirm
+                  ? run(async () => {
+                      try {
+                        await payment({
+                          action: "cancel_paid_visit",
+                          booking_id: b.id,
+                        });
+                      } finally {
+                        refresh();
+                      }
+                    }, "Refund requested")
+                  : setCancelConfirm(true)
+              }
+            >
+              {cancelConfirm
+                ? "Confirm cancellation and refund"
+                : "Cancel and refund booking fee"}
+            </Btn>
+          )}
+          {b.refund && (
+            <Btn
+              disabled={working}
+              onPress={() =>
+                run(async () => {
+                  const r = await payment({
+                    action: "check_refund",
+                    reference: b.refund.reference,
+                  });
+                  refresh();
+                  if (r.status !== "refunded")
+                    throw Error("Refund status · " + r.status);
+                }, "Refund confirmed")
+              }
+            >
+              Check refund status
+            </Btn>
+          )}
+        </>
+      )}
+      {!b.fee_only && b.amount != null && (
         <T bold>
           {money(b.amount)} · {money(b.paid)} paid · {b.deposit}% deposit
         </T>
       )}
-      {provider && b.amount != null && (
+      {provider && !b.fee_only && b.amount != null && (
         <T muted>
           Commission {b.commission}% · Estimated payout{" "}
           {money(b.amount * (1 - b.commission / 100))}
@@ -231,7 +310,8 @@ function Booking({ b, provider, refresh, inline }) {
         <>
           {last && (
             <Btn disabled={working} onPress={() => act("confirm")}>
-              Accept {money(Number(last.amount)+Number(b.travel_fee||0))} & confirm
+              Accept {money(Number(last.amount) + Number(b.travel_fee || 0))} &
+              confirm
             </Btn>
           )}
           <Field

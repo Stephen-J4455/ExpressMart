@@ -23,7 +23,7 @@ export function categoryStyle(name) {
   return categoriesUI[name] || [name, "briefcase", "#e2ecff", "#244582"];
 }
 
-function ProviderIcon({ seller, size, load, bg, ink }) {
+export function ProviderIcon({ seller, size, load, bg, ink }) {
   const [failed, setFailed] = useState(null);
   const uri = seller?.avatar?.trim();
   return (
@@ -74,6 +74,7 @@ export const Listing = memo(function Listing({
     : current(x.featured_until)
       ? "Featured"
       : null;
+  const premium = current(x.seller?.plan?.premium_until);
   const verified =
     x.seller?.is_verified || x.seller?.plan?.verification === "approved";
   const place = [
@@ -100,7 +101,13 @@ export const Listing = memo(function Listing({
     >
       {feed && (
         <View style={[s.line, { paddingHorizontal: 14, paddingVertical: 12 }]}>
-          <ProviderIcon seller={x.seller} size={40} load={load} bg={bg} ink={ink} />
+          <ProviderIcon
+            seller={x.seller}
+            size={40}
+            load={load}
+            bg={bg}
+            ink={ink}
+          />
           <View style={{ flex: 1 }}>
             <View style={s.line}>
               <T bold numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -116,6 +123,7 @@ export const Listing = memo(function Listing({
               )}
             </View>
             <T muted numberOfLines={1} style={{ fontSize: 12 }}>
+              {premium ? "Premium · " : ""}
               {x.category}
             </T>
           </View>
@@ -179,10 +187,30 @@ export const Listing = memo(function Listing({
       <View style={s.details}>
         {!feed && (
           <View style={s.line}>
-            <ProviderIcon seller={x.seller} size={28} load={load} bg={bg} ink={ink} />
+            <ProviderIcon
+              seller={x.seller}
+              size={28}
+              load={load}
+              bg={bg}
+              ink={ink}
+            />
             <T muted numberOfLines={1} style={{ flexShrink: 1 }}>
               {x.seller?.name}
             </T>
+            {premium && (
+              <T
+                bold
+                style={{
+                  color: ink,
+                  backgroundColor: bg,
+                  padding: 4,
+                  borderRadius: 6,
+                  fontSize: 11,
+                }}
+              >
+                Premium
+              </T>
+            )}
             {verified && (
               <Ionicons
                 name="checkmark-circle"
@@ -219,9 +247,11 @@ export const Listing = memo(function Listing({
           <View style={s.line}>
             <View style={[s.cta, { backgroundColor: c.dark }]}>
               <T bold style={{ color: c.background, fontSize: 13 }}>
-                {["quote", "starting"].includes(x.pricing)
-                  ? "Get quote"
-                  : "Book now"}
+                {x.pricing === "quote"
+                  ? "Book"
+                  : x.pricing === "starting"
+                    ? "Get quote"
+                    : "Book now"}
               </T>
               <Ionicons name="arrow-forward" size={15} color={c.background} />
             </View>

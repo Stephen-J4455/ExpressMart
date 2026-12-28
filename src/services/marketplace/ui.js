@@ -19,7 +19,7 @@ import { useToast } from "../../context/ToastContext";
 import { LazyImage } from "../../components/LazyImage";
 import { priceLabel, current, rating } from "./model";
 
-export function useTask() {
+export function useTask(onError) {
   const toast = useToast(),
     lock = useRef(false),
     [working, set] = useState(false);
@@ -32,7 +32,8 @@ export function useTask() {
       if (message) toast.success(message);
       return data;
     } catch (e) {
-      toast.error(e.message || "Please try again");
+      if (onError) onError(e.message || "Please try again");
+      else toast.error(e.message || "Please try again");
     } finally {
       lock.current = false;
       set(false);
@@ -203,6 +204,7 @@ export function Page({
   state,
   working,
   list = false,
+  footer,
   maxWidth = 740,
   onBack,
 }) {
@@ -267,6 +269,7 @@ export function Page({
             {children}
           </ScrollView>
         )}
+        {!state?.error && footer}
       </View>
     </KeyboardAvoidingView>
   );
@@ -313,6 +316,7 @@ export const ServiceCard = memo(function ServiceCard({
       </T>
       <T>
         {x.seller?.name}
+        {current(x.seller?.plan?.premium_until) ? " · Premium" : ""}
         {x.seller?.is_verified || x.seller?.plan?.verification === "approved"
           ? " ✓"
           : ""}
@@ -333,7 +337,11 @@ export const ServiceCard = memo(function ServiceCard({
           {priceLabel(x)}
         </T>
         <Btn onPress={() => nav.push("ServiceDetail", { id: x.id })}>
-          {["quote", "starting"].includes(x.pricing) ? "Get quote" : "Book now"}
+          {x.pricing === "quote"
+            ? "Book"
+            : x.pricing === "starting"
+              ? "Get quote"
+              : "Book now"}
         </Btn>
         <ShareService service={x} />
       </Row>

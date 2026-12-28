@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
     const body = JSON.parse(raw);
     const webhook = req.headers.has("x-paystack-signature");
     let ref = String(body.reference || ""), action = body.action;
-    let buyer = "", admin = false;
+    let buyer = "", admin = false, providerRefund = false;
     if (webhook) {
       if (!await signed(raw, req.headers.get("x-paystack-signature") || "")) {
         return reply({ error: "Invalid signature" }, 401);
@@ -104,7 +104,11 @@ Deno.serve(async (req) => {
           metadata: { service_reference: p.reference, service_payer: p.payer },
           reference: p.reference,
         };
-        if (p.purpose === "booking") {
+        // Fee-only bookings have no provider split. The RPC owns both amounts.
+        if (p.purpose === "booking" && !p.subaccount && p.fee !== p.amount) {
+          throw Error("Missing provider payout account");
+        }
+        if (p.purpose === "booking" && p.subaccount) {
           Object.assign(payload, {
             subaccount: p.subaccount,
             transaction_charge: Math.round(p.fee * 100),
@@ -122,6 +126,24 @@ Deno.serve(async (req) => {
         ).eq("status", "pending").throwOnError();
         return reply({ url: data.authorization_url, reference: p.reference });
       }
+      if (action === "cancel_paid_visit") {
+        const { data: booking, error } = await client.rpc("service_action", {
+          op: action,
+          p: { booking_id: body.booking_id },
+        });
+        if (error) return reply({ error: error.message }, 400);
+        const { data: charge } = await payments().select("reference")
+          .eq("booking_id", booking.id).eq("purpose", "booking").eq(
+            "status",
+            "paid",
+          ).single();
+        if (!charge) {
+          throw Error("Cancellation recorded. Contact support for the refund.");
+        }
+        ref = charge.reference;
+        providerRefund = true;
+        action = "refund";
+      }
       const { data: profile } = await db.from("express_profiles").select(
         "role,is_active",
       ).eq("id", buyer).single();
@@ -129,7 +151,7 @@ Deno.serve(async (req) => {
     }
     const { data: p } = await payments().select("*").eq("reference", ref)
       .maybeSingle();
-    if (!p || (!webhook && p.payer !== buyer && !admin)) {
+    if (!p || (!webhook && p.payer !== buyer && !admin && !providerRefund)) {
       return reply({ error: "Payment unavailable" }, 403);
     }
     async function settle(event: string) {
@@ -161,7 +183,9 @@ Deno.serve(async (req) => {
       }
       return await settle("paid");
     }
-    if (!admin || !p.booking_id) {
+    if (
+      (!admin && !providerRefund && action !== "check_refund") || !p.booking_id
+    ) {
       return reply({ error: "Admin access required" }, 403);
     }
     if (action === "refund" && p.status === "paid") {

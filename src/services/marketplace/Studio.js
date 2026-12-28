@@ -28,6 +28,7 @@ import {
   payment,
 } from "./api";
 import {
+  current,
   priceLabel,
   serviceStepError,
   sessionLength,
@@ -75,9 +76,45 @@ export function ServiceStudio({ navigation: nav, route }) {
     return { seller, rows, categories, rates, payments };
   }, [user?.id]);
   const { seller, rows, categories, rates, payments } = state.data || {};
+  const active = rows?.find((row) => row.status === "active");
+  const plan = active?.seller?.plan;
+  function purchase(purpose, listing) {
+    const providerWide = purpose === "verification" || purpose === "premium";
+    if (
+      !listing ||
+      !(rates[purpose] > 0) ||
+      payments.some(
+        (p) =>
+          p.purpose === purpose &&
+          (providerWide || p.service_id === listing.id),
+      )
+    )
+      return null;
+    if (
+      purpose === "verification" &&
+      (listing.seller?.is_verified ||
+        ["approved", "requested"].includes(plan?.verification))
+    )
+      return null;
+    return (
+      <Btn
+        secondary
+        disabled={working}
+        onPress={() =>
+          run(async () => {
+            await payment({ action: "start", service_id: listing.id, purpose });
+            state.reload();
+          })
+        }
+      >
+        {benefits[purpose]} · {money(rates[purpose])}
+      </Btn>
+    );
+  }
   if (edit && seller)
     return (
       <Editor
+        feeEnabled={rates.booking_fee > 0}
         seller={seller}
         item={edit}
         categories={categories}
@@ -112,12 +149,50 @@ export function ServiceStudio({ navigation: nav, route }) {
             </Btn>
           </Row>
           <T muted>
-            Listings are reviewed before publication. Platform commission is{" "}
-            {rates.commission}% per payment.{" "}
+            Listings are reviewed before publication. For services paid through
+            Tagit, commission is {rates.commission}% per payment. Price after
+            service uses only a customer booking fee.{" "}
             {seller.payment_account
               ? "Payouts use your connected Paystack account."
               : "Connect a Paystack account to receive payments."}
           </T>
+          {active &&
+            (rates.premium > 0 ||
+              rates.verification > 0 ||
+              current(plan?.premium_until) ||
+              ["requested", "approved", "rejected"].includes(
+                plan?.verification,
+              )) && (
+              <Panel>
+                <T bold>Provider upgrades</T>
+                <T muted>
+                  Premium boosts all your listings for 30 days. Renew manually.
+                </T>
+                {current(plan?.premium_until) && (
+                  <T>Premium until {dayText(plan.premium_until)}</T>
+                )}
+                {purchase("premium", active)}
+                {active.seller?.is_verified ||
+                plan?.verification === "approved" ? (
+                  <T>✓ Verified provider</T>
+                ) : plan?.verification === "requested" ? (
+                  <T>Verification pending admin review</T>
+                ) : (
+                  <>
+                    {plan?.verification === "rejected" && (
+                      <T>Verification declined</T>
+                    )}
+                    {rates.verification > 0 && (
+                      <T muted>
+                        Payment covers a review. Approval is required for the
+                        verified badge.
+                      </T>
+                    )}
+                    {purchase("verification", active)}
+                  </>
+                )}
+              </Panel>
+            )}
           {payments.map((p) => (
             <Panel key={p.reference}>
               <T>
@@ -192,47 +267,20 @@ export function ServiceStudio({ navigation: nav, route }) {
               </Row>
               {x.status === "active" && (
                 <>
-                  {x.seller?.plan?.premium_until && (
-                    <T>Premium until {dayText(x.seller.plan.premium_until)}</T>
-                  )}
-                  {x.seller?.plan?.verification && (
-                    <T>Verification · {x.seller.plan.verification}</T>
-                  )}
-                  {x.featured_until && (
+                  {current(x.featured_until) && (
                     <T>Featured until {dayText(x.featured_until)}</T>
                   )}
-                  {x.sponsored_until && (
+                  {current(x.sponsored_until) && (
                     <T>Sponsored until {dayText(x.sponsored_until)}</T>
                   )}
-                  {Object.keys(benefits).some((k) => rates[k] > 0) && (
+                  {(rates.featured > 0 || rates.sponsored > 0) && (
                     <T muted>
-                      Optional upgrades are one-time payments. Renew manually.
-                      Premium improves discovery ranking. Verification requires
-                      approval.
+                      Promote this listing for 7 days. Sponsored gets higher
+                      priority in the home feed.
                     </T>
                   )}
-                  {Object.entries(benefits).map(
-                    ([purpose, label]) =>
-                      rates[purpose] > 0 && (
-                        <Btn
-                          secondary
-                          key={purpose}
-                          disabled={working}
-                          onPress={() =>
-                            run(async () => {
-                              await payment({
-                                action: "start",
-                                service_id: x.id,
-                                purpose,
-                              });
-                              state.reload();
-                            })
-                          }
-                        >
-                          {label} · {money(rates[purpose])}
-                        </Btn>
-                      ),
-                  )}
+                  {purchase("featured", x)}
+                  {purchase("sponsored", x)}
                 </>
               )}
             </Panel>
@@ -257,10 +305,11 @@ const pricingLabels = {
   hourly: "Hourly",
   daily: "Daily",
   quote: "By quote",
+  after_service: "Price after service",
   packages: "Packages",
 };
 
-function Editor({ seller, item: x, categories, close }) {
+function Editor({ feeEnabled, seller, item: x, categories, close }) {
   const { working, run } = useTask();
   const [f, set] = useState(() => ({
     title: x.title || "",
@@ -385,7 +434,9 @@ function Editor({ seller, item: x, categories, close }) {
             ...(f.pricing === "packages"
               ? f.packages.map((p) => p.label + " · " + money(p.price))
               : [priceLabel(f)]),
-            f.deposit + "% deposit",
+            f.pricing === "after_service"
+              ? "Customer pays Tagit a booking fee"
+              : f.deposit + "% deposit",
           ],
           [
             f.modes.join(" · "),
@@ -524,17 +575,19 @@ function Editor({ seller, item: x, categories, close }) {
           <>
             <T muted>Choose how customers pay for this service.</T>
             <Row>
-              {Object.entries(pricingLabels).map(([value, label]) => (
-                <Btn
-                  key={value}
-                  secondary={f.pricing !== value}
-                  onPress={() => change("pricing")(value)}
-                >
-                  {label}
-                </Btn>
-              ))}
+              {Object.entries(pricingLabels)
+                .filter(([key]) => key !== "after_service" || feeEnabled)
+                .map(([value, label]) => (
+                  <Btn
+                    key={value}
+                    secondary={f.pricing !== value}
+                    onPress={() => change("pricing")(value)}
+                  >
+                    {label}
+                  </Btn>
+                ))}
             </Row>
-            {!["packages", "quote"].includes(f.pricing) &&
+            {!["packages", "quote", "after_service"].includes(f.pricing) &&
               field("price", "Price in GH₵", { number: true })}
             {["quote", "starting"].includes(f.pricing) && (
               <T muted>Customers request a quote before confirming.</T>
@@ -585,9 +638,16 @@ function Editor({ seller, item: x, categories, close }) {
                 </Btn>
               </>
             )}
-            {field("deposit", "Deposit percentage · 0 to 100", {
-              number: true,
-            })}
+            {f.pricing === "after_service" ? (
+              <T muted>
+                Tagit keeps the booking fee. Collect the full service price and
+                any travel charges directly from the customer after the job.
+              </T>
+            ) : (
+              field("deposit", "Deposit percentage · 0 to 100", {
+                number: true,
+              })
+            )}
           </>
         )}
         {step === "Location" && (

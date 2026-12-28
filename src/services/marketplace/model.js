@@ -1,6 +1,7 @@
 export const money = (n) => "GH₵" + Number(n).toFixed(2);
 export function priceLabel(x) {
-  if (x.pricing === "quote") return "Request a quote";
+  if (x.pricing === "after_service") return "Price after service";
+  if (x.pricing === "quote") return "Price by quote";
   return (
     (["starting", "packages"].includes(x.pricing) ? "From " : "") +
     money(x.price) +
@@ -155,9 +156,12 @@ export function serviceStepError(step, f) {
           return "Give every package a name of up to 80 characters and a positive price with up to two decimal places.";
         if (new Set(names).size !== names.length)
           return "Give each package a different name.";
-      } else if (f.pricing !== "quote" && !price(f.price))
+      } else if (
+        !["after_service", "quote"].includes(f.pricing) &&
+        !price(f.price)
+      )
         return "Enter a positive price with up to two decimal places.";
-      if (!integer(f.deposit, 0, 100))
+      if (f.pricing !== "after_service" && !integer(f.deposit, 0, 100))
         return "Enter a whole deposit percentage from 0 to 100.";
       break;
     case "Location":
