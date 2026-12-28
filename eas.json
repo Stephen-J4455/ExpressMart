@@ -33,7 +33,7 @@
       "channel": "production",
       "environment": "production",
       "android": {
-        "gradleCommand": ":app:bundleRelease --no-parallel --max-workers=2"
+        "gradleCommand": ":app:bundleRelease --no-parallel --max-workers=1 --stacktrace"
       },
       "env": {
         "pnpm_config_pm_on_fail": "ignore",

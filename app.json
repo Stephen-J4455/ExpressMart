@@ -115,7 +115,7 @@
     },
     "plugins": [
       "./plugins/withMedia3Fix",
-      "./plugins/withCmakeObjectPathMax",
+      "./plugins/withAndroidBuildLimits",
       [
         "expo-notifications",
         {
