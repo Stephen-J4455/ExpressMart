@@ -38,3 +38,11 @@ verify_jwt = false
 [functions.whatsapp-webhook]
 # Meta signs webhook payloads with X-Hub-Signature-256; no caller JWT.
 verify_jwt = false
+
+[functions.service-payment]
+# Signed Paystack webhooks share this endpoint with authenticated clients.
+# The handler verifies the caller before any database change.
+verify_jwt = false
+
+[functions.maps]
+verify_jwt = false

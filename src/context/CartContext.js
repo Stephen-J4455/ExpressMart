@@ -5,6 +5,8 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { supabase } from "../lib/supabase";
@@ -14,6 +16,8 @@ import { trackEvent } from "../services/feedPersonalizationService";
 
 const STORAGE_KEY = "expressmart.cart";
 const CartContext = createContext();
+const AddToCartContext = createContext();
+export const useAddToCart = () => useContext(AddToCartContext);
 
 const isOfflineNetworkError = (error) => {
   const message = String(error?.message || error || "");
@@ -548,7 +552,18 @@ export const CartProvider = ({ children }) => {
     [ready, items, total, itemCount, cartId, loadCart],
   );
 
-  return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+  // Feed cards only dispatch actions. Changes to quantities and totals
+  // should not invalidate every mounted card.
+  const addRef = useRef(addToCart);
+  useLayoutEffect(() => {
+    addRef.current = addToCart;
+  }, [addToCart]);
+  const add = useCallback((...args) => addRef.current(...args), []);
+  return (
+    <CartContext.Provider value={value}>
+      <AddToCartContext.Provider value={add}>{children}</AddToCartContext.Provider>
+    </CartContext.Provider>
+  );
 };
 
 export const useCart = () => {

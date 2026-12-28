@@ -1,3 +1,4 @@
+import { ChatBooking } from "../services/marketplace/Bookings";
 import {
   useCallback,
   useEffect,
@@ -511,6 +512,9 @@ export const ChatScreen = ({ route, navigation, seller }) => {
     }
 
     const isUser = item.sender_type === "user";
+    if (item.message?.startsWith("SERVICE_BOOKING:")) {
+      return <ChatBooking key={item.id} message={item.message} provider={false} />;
+    }
     const isProductCard = item.message?.startsWith("PRODUCT_CARD:");
 
     if (isProductCard) {

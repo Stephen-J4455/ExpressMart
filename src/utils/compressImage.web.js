@@ -62,6 +62,8 @@ export const compressProductImage = async (
           })
         : uri,
       originalSize: pickedFile?.size || 0,
+      width: canvas.width,
+      height: canvas.height,
       compressedSize: compressedFile.size || 0,
       pickedFile: compressedFile,
       contentType: "image/jpeg",

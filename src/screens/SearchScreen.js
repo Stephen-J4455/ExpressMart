@@ -175,6 +175,9 @@ export const SearchScreen = ({ navigation, route }) => {
         />
       </View>
 
+      <Pressable style={{ paddingHorizontal: 20, paddingVertical: 12 }} onPress={() => navigation.navigate("Services", { query })}>
+        <Text style={{ color: themeColors.primary, fontWeight: "700" }}>Search services and providers</Text>
+      </Pressable>
       {searchAds.length > 0 && (
         <View style={styles.adSection}>
           <AdRenderer ads={searchAds} />

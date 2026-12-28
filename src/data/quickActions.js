@@ -4,6 +4,7 @@
 // action — both screens read from this single source of truth.
 
 export const quickActions = [
+  { icon: "calendar", label: "Bookings", screen: "Bookings", color: "#F03A70", bg: "#FFF1F5" },
   {
     icon: "cube",
     label: "Orders",

@@ -73,6 +73,16 @@
             {
               "scheme": "https",
               "host": "tagitshop.online",
+              "pathPrefix": "/services/"
+            },
+            {
+              "scheme": "https",
+              "host": "www.tagitshop.online",
+              "pathPrefix": "/services/"
+            },
+            {
+              "scheme": "https",
+              "host": "tagitshop.online",
               "pathPrefix": "/p"
             },
             {

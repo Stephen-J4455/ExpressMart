@@ -1,101 +1,46 @@
 #!/usr/bin/env bash
-#
-# deploy-functions.sh
-#
-# Pushes all Supabase Edge Functions in tagit/supabase/functions to the
-# ExpressMart Supabase project by default.
-#
-# Prerequisites:
-#   - Supabase CLI installed (npm install -g supabase)
-#   - Logged in (supabase login)
-#
-# Environment variables (optional, with sensible defaults):
-#   SUPABASE_PROJECT_REF   Supabase project ref (e.g. meiljgoztnhnyvtfkzuh)
-#   FUNCTIONS_DIR          Directory containing edge functions (default: ./functions)
-#   SUPABASE_ACCESS_TOKEN  Supabase personal access token (for non-interactive CI)
-
+# Legacy commands deploy all by default. The maps release uses --release.
 set -euo pipefail
-
-# ── Configuration ──────────────────────────────────────────────────────────
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-FUNCTIONS_DIR="${FUNCTIONS_DIR:-${SCRIPT_DIR}/functions}"
-
-# Optional single-function deploy: first arg is the function name
-DEPLOY_FUNC="${1:-}"
-
-SUPABASE_PROJECT_REF="${SUPABASE_PROJECT_REF:-meiljgoztnhnyvtfkzuh}"
-
-if [[ "$DEPLOY_FUNC" == "--help" || "$DEPLOY_FUNC" == "-h" ]]; then
-  printf 'Usage: %s [function-name]\n' "$0"
-  printf 'Deploy one Edge Function or all local functions with an index.ts entry point.\n'
-  exit 0
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ref="${SUPABASE_PROJECT_REF:-meiljgoztnhnyvtfkzuh}"
+dir="${FUNCTIONS_DIR:-supabase/functions}"
+release=(maps payment pay-on-delivery service-payment ai-assistant)
+names=()
+if [[ "${1:-}" == --release ]]; then
+  shift
+  if (( $# == 0 )); then names=("${release[@]}"); fi
 fi
-
-# ── Helpers ────────────────────────────────────────────────────────────────
-log()  { printf '[deploy-functions] %s\n' "$*"; }
-err()  { printf '[deploy-functions] ERROR: %s\n' "$*" >&2; }
-die()  { err "$*"; exit 1; }
-
-require_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "$1 is not installed. See https://supabase.com/docs/guides/cli"
-}
-
-# ── Validate environment ───────────────────────────────────────────────────
-require_cmd supabase
-if (( $# > 1 )); then
-  die "Usage: $0 [function-name]"
-fi
-
-if [[ ! -d "${FUNCTIONS_DIR}" ]]; then
-  die "Functions directory not found: ${FUNCTIONS_DIR}"
-fi
-
-# Count available functions (must have an index.ts or index.js entrypoint)
-mapfile -t FUNCTIONS < <(find "${FUNCTIONS_DIR}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
-VALID_FUNCTIONS=()
-for func in "${FUNCTIONS[@]}"; do
-  if [[ -f "${FUNCTIONS_DIR}/${func}/index.ts" ]]; then
-    VALID_FUNCTIONS+=("${func}")
-  else
-    log "Skipping ${func}: no index.ts entrypoint (Supabase CLI requires index.ts)"
+case "${1:-}" in
+  --help|-h)
+    echo "Usage: pnpm run functions:deploy [--all | function-name ...]"
+    echo "Default release: ${release[*]}"
+    exit 0 ;;
+  --all|"")
+    if (( $# > 1 )); then echo "Use --all alone" >&2; exit 2; fi
+    if (( ${#names[@]} == 0 )); then
+      for file in "$dir"/*/index.ts; do
+        [[ -f "$file" ]] || continue
+        folder=${file%/*}
+        names+=("${folder##*/}")
+      done
+    fi ;;
+  *) names=("$@") ;;
+esac
+if (( ${#names[@]} == 0 )); then echo "No functions in $dir" >&2; exit 1; fi
+for name in "${names[@]}"; do
+  if [[ ! "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ || ! -s "$dir/$name/index.ts" ]]; then
+    echo "Invalid function or missing entrypoint: $name" >&2
+    exit 1
   fi
 done
-if [[ ${#VALID_FUNCTIONS[@]} -eq 0 ]]; then
-  die "No edge functions with a valid entrypoint found in ${FUNCTIONS_DIR}"
+echo "Supabase functions target: $ref"
+echo "Deploying: ${names[*]}"
+if ! supabase functions list --remote="$ref" >/dev/null; then
+  echo "Check supabase login and supabase projects list in this terminal. Confirm access to $ref." >&2
+  exit 1
 fi
-
-log "Found ${#VALID_FUNCTIONS[@]} deployable function(s): ${VALID_FUNCTIONS[*]}"
-
-if [[ -n "$DEPLOY_FUNC" && ! -f "$FUNCTIONS_DIR/$DEPLOY_FUNC/index.ts" ]]; then
-  die "Function '$DEPLOY_FUNC' not found or not deployable (no index.ts entry point)"
-fi
-
-# ── Deploy each function ───────────────────────────────────────────────────
-FAILED=0
-DEPLOYED=0
-
-for func in "${VALID_FUNCTIONS[@]}"; do
-  # If a single function was requested, skip everything else
-  if [[ -n "${DEPLOY_FUNC}" && "${func}" != "${DEPLOY_FUNC}" ]]; then
-    continue
-  fi
-
-  log "Deploying function: ${func}"
-  if supabase --workdir "${PROJECT_ROOT}" functions deploy "${func}" --remote="${SUPABASE_PROJECT_REF}" --yes; then
-    DEPLOYED=$((DEPLOYED + 1))
-    log "✓ Deployed ${func}"
-  else
-    FAILED=$((FAILED + 1))
-    err "✗ Failed to deploy ${func}"
-  fi
+for name in "${names[@]}"; do
+  echo "Deploying $name"
+  supabase functions deploy "$name" --remote="$ref" --use-api --yes
 done
-
-# ── Summary ────────────────────────────────────────────────────────────────
-log "Deployment complete: ${DEPLOYED} succeeded, ${FAILED} failed"
-
-if [[ ${FAILED} -gt 0 ]]; then
-  die "${FAILED} function(s) failed to deploy"
-fi
-
-exit 0
+supabase functions list --remote="$ref"

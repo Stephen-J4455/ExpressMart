@@ -1,3 +1,4 @@
+import { Image as CachedImage } from "expo-image";
 import { View, Image, Platform, StyleSheet } from "react-native";
 import { useContext, useEffect, useRef, useState, useCallback } from "react";
 import { LazyScrollContext, lazyScroll } from "../context/LazyScrollContext";
@@ -17,6 +18,7 @@ export const LazyImage = ({
   placeholderColor = "#F1F5F9",
   eager = false,
   loadSource = true,
+  onLoad,
   onError,
 }) => {
   const ctx = useContext(LazyScrollContext);
@@ -87,12 +89,17 @@ export const LazyImage = ({
       style={[style, { backgroundColor: placeholderColor, overflow: "hidden" }]}
     >
       {Platform.OS !== "web" ? (
-        <Image
-          source={loadSource ? source : placeholderSource}
-          defaultSource={placeholderSource}
+        <CachedImage
+          source={loadSource ? source : null}
+          placeholder={placeholderSource}
+          placeholderContentFit={placeholderResizeMode}
           style={styles.nativeImage}
-          resizeMode={loadSource ? resizeMode : placeholderResizeMode}
-          resizeMethod={Platform.OS === "android" ? "resize" : undefined}
+          contentFit={resizeMode === "stretch" ? "fill" : resizeMode}
+          cachePolicy="memory-disk"
+          recyclingKey={source?.uri}
+          enforceEarlyResizing
+          allowDownscaling
+          onLoad={loadSource ? onLoad : undefined}
           onError={loadSource ? onError : undefined}
         />
       ) : (
@@ -107,6 +114,7 @@ export const LazyImage = ({
               source={source}
               style={styles.productLayer}
               resizeMode={resizeMode}
+              onLoad={onLoad}
               onError={onError}
             />
           )}

@@ -1,3 +1,4 @@
+import {AddressFields,addressExtras} from "../maps/Location";
 import {
   FlatList,
   Modal,
@@ -77,6 +78,7 @@ export const AddressesScreen = ({ navigation }) => {
   const handleEditAddress = (address) => {
     setEditingAddress(address);
     setFormData({
+      ...addressExtras(address),
       full_name: address.full_name || "",
       phone: address.phone || "",
       street_address: address.street_address || "",
@@ -264,6 +266,7 @@ export const AddressesScreen = ({ navigation }) => {
                 </View>
               ))}
 
+              <AddressFields value={formData} set={setFormData}/>
               <View style={{ height: 40 }} />
             </ScrollView>
           </SafeAreaView>

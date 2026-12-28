@@ -341,6 +341,22 @@ export const ASSISTANT_TOOLS = [
   {
     type: "function",
     function: {
+      name: "search_services",
+      description: "Find professionals and bookable services by specialty or town. Use a short keyword. Never confirm bookings or payments.",
+      parameters: { type: "object", properties: { query: { type: "string" }, location: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "open_services",
+      description: "Open service results, or a listing by its actual service ID when the user asks to see or book it.",
+      parameters: { type: "object", properties: { query: { type: "string" }, location: { type: "string" }, service_id: { type: "string" } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "search_stores",
       description:
         "Search the store directory by name, location, rating, or verification.",
@@ -1772,6 +1788,14 @@ export const planLocalTurn = (text, ctx = {}) => {
     };
   }
 
+  if (/\b(my bookings|my appointments)\b/.test(lower)) {
+    return { reply: "Opening your appointments.", toolCalls: [{ name: "open_services", args: { bookings: true } }] };
+  }
+  if (/\b(services|plumber|barber|photographer|electrician|cleaner|hairdresser|tailor|mechanic|tutor)\b/.test(lower) && !lower.includes("terms")) {
+    const [query, location] = lower.replace(/\b(find|show|me|a|an|services|near|please|for|book|local)\b/g, " ").trim().split(/\s+in\s+/);
+    return { reply: "Here are services to explore.", toolCalls: [{ name: "open_services", args: { query, location } }] };
+  }
+
   // 3. Add to cart ("add this to my cart", "add the earbuds to cart")
   if (CART_ADD_RE.test(lower)) {
     const recents = Array.isArray(ctx.recentProducts)
@@ -2263,6 +2287,14 @@ export const executeToolCall = async (call, ctx) => {
           message: result.message,
         };
       }
+      case "search_services":
+      case "open_services": {
+        if (!ctx.navigateTo) throw new Error("Navigation unavailable");
+        if (args.bookings) ctx.navigateTo("Bookings");
+        else if (args.service_id) ctx.navigateTo("ServiceDetail", { id: args.service_id });
+        else ctx.navigateTo("Services", { query: args.query || "", location: args.location || "" });
+        return { name, status: "done", label: "Opened services" };
+      }
       case "navigate_to_store": {
         const sellerId = String(args?.seller_id || "").trim();
         if (!sellerId) {
@@ -2701,6 +2733,9 @@ const labelForTool = (name) => {
       return "Reading store details";
     case "get_store_products":
       return "Browsing store catalog";
+    case "open_services":
+    case "search_services":
+      return "Finding services";
     case "search_stores":
       return "Searching stores";
     case "navigate_to_store":

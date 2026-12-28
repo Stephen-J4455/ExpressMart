@@ -10,6 +10,8 @@ export const generateDeepLink = (type, id, params = {}) => {
   const baseUrl = 'expressmart://';
   
   switch (type) {
+    case 'service':
+      return `${baseUrl}services/${encodeURIComponent(id)}`;
     case 'product':
       return `${baseUrl}product/${id}`;
     case 'store':
@@ -39,6 +41,8 @@ export const generateWebUrl = (type, id, params = {}) => {
   const baseUrl = 'https://tagitshop.online';
   
   switch (type) {
+    case 'service':
+      return `${baseUrl}/services/${encodeURIComponent(id)}`;
     case 'product':
       return `${baseUrl}/product/${id}`;
     case 'store':
@@ -86,6 +90,7 @@ export const shareContent = async (title, message, url = null) => {
     
     return { success: true, method: 'share' };
   } catch (error) {
+    if (error.name === 'AbortError') return { success: false, cancelled: true };
     console.error('Error sharing content:', error);
     return { success: false, error: error.message };
   }
@@ -103,6 +108,9 @@ export const shareProduct = async (productId, productTitle, productImage = null)
   // the product page, while app users are deep-linked via universal links.
   return shareContent('Share Product', message, webUrl);
 };
+
+export const shareService = (id, title) =>
+  shareContent('Share Service', `Check out "${title}" on tagit!`, generateWebUrl('service', id));
 
 /**
  * Share a reel (Feed video) — shares the underlying product deeplink so the
@@ -284,6 +292,7 @@ export const useShare = () => {
     generateWebUrl,
     shareContent,
     shareProduct,
+    shareService,
     shareStore,
     shareSearch,
     copyDeepLink,
@@ -352,6 +361,7 @@ export default {
   generateWebUrl,
   shareContent,
   shareProduct,
+  shareService,
   shareStore,
   shareSearch,
   copyDeepLink,

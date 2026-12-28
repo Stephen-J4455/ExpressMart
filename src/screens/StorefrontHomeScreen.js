@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import Animated from "react-native-reanimated";
+import { memo, useMemo, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   Image,
@@ -21,12 +22,17 @@ const MAX_ROW_ITEMS = 8;
 const CATEGORY_COLORS = ["#F97316", "#0EA5E9", "#10B981", "#E11D48", "#8B5CF6"];
 
 const matchesCategory = (product, category) => {
-  const value = String(product.category || "").trim().toLowerCase();
+  const value = String(product.category || "")
+    .trim()
+    .toLowerCase();
   return (
     (category.id != null &&
       (String(product.category_id) === String(category.id) ||
         value === String(category.id).toLowerCase())) ||
-    value === String(category.name || "").trim().toLowerCase()
+    value ===
+      String(category.name || "")
+        .trim()
+        .toLowerCase()
   );
 };
 
@@ -88,16 +94,16 @@ const StorefrontSection = ({
   </View>
 );
 
-export const StorefrontHomeScreen = ({
+export const StorefrontHomeScreen = memo(function StorefrontHomeScreen({
   navigation,
   width,
   topInset,
   onScroll,
   onHorizontalTouchStart,
   onHorizontalTouchEnd,
-}) => {
+}) {
   const { colors: c } = useTheme();
-  const styles = useAppStyles((colors) => buildStorefrontStyles(colors));
+  const styles = useAppStyles(buildStorefrontStyles);
   const { products, categories, loading } = useShop();
   const insets = useSafeAreaInsets();
   const [failedCategoryImages, setFailedCategoryImages] = useState({});
@@ -228,208 +234,234 @@ export const StorefrontHomeScreen = ({
     );
   };
 
+  const shelves = [
+    deals.length ? (
+      <StorefrontSection
+        title="Deals worth grabbing"
+        eyebrow="LIMITED-TIME VALUE"
+        key="deals"
+        products={deals}
+        onProductPress={openProduct}
+        styles={styles}
+        accentColor={c.primary}
+        onSeeAll={() => navigation.navigate("Categories")}
+        onHorizontalTouchStart={onHorizontalTouchStart}
+        onHorizontalTouchEnd={onHorizontalTouchEnd}
+      />
+    ) : null,
+
+    popular.length ? (
+      <StorefrontSection
+        title="Popular right now"
+        eyebrow="CUSTOMER FAVOURITES"
+        key="popular"
+        products={popular}
+        onProductPress={openProduct}
+        styles={styles}
+        accentColor={c.primary}
+        onSeeAll={() => navigation.navigate("Categories")}
+        onHorizontalTouchStart={onHorizontalTouchStart}
+        onHorizontalTouchEnd={onHorizontalTouchEnd}
+      />
+    ) : null,
+
+    <Pressable
+      key="collections"
+      style={styles.collectionBanner}
+      accessibilityRole="button"
+      accessibilityLabel="Open your collections"
+      onPress={() => navigation.navigate("Collections")}
+    >
+      <View style={styles.collectionIcon}>
+        <Ionicons name="bag-handle-outline" size={24} color={c.primary} />
+      </View>
+      <View style={styles.collectionCopy}>
+        <Text style={styles.collectionEyebrow}>MAKE IT YOURS</Text>
+        <Text style={styles.collectionTitle}>Save finds for later</Text>
+        <Text style={styles.collectionDetail}>
+          Build a collection as you browse.
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={20} color={c.muted} />
+    </Pressable>,
+
+    newArrivals.length ? (
+      <StorefrontSection
+        title="New to the marketplace"
+        eyebrow="JUST LANDED"
+        key="newArrivals"
+        products={newArrivals}
+        onProductPress={openProduct}
+        styles={styles}
+        accentColor={c.primary}
+        onSeeAll={() => navigation.navigate("Categories")}
+        onHorizontalTouchStart={onHorizontalTouchStart}
+        onHorizontalTouchEnd={onHorizontalTouchEnd}
+      />
+    ) : null,
+
+    budgetPicks.length ? (
+      <StorefrontSection
+        title="Small prices, great finds"
+        eyebrow="LOWEST-PRICE PICKS"
+        key="budgetPicks"
+        products={budgetPicks}
+        onProductPress={openProduct}
+        styles={styles}
+        accentColor={c.primary}
+        onHorizontalTouchStart={onHorizontalTouchStart}
+        onHorizontalTouchEnd={onHorizontalTouchEnd}
+      />
+    ) : null,
+
+    ...categorySections.map(({ category, products: categoryProducts }) => (
+      <StorefrontSection
+        key={"category-" + (category.id || category.name)}
+        title={category.name}
+        eyebrow="EXPLORE THE COLLECTION"
+        products={categoryProducts}
+        onProductPress={openProduct}
+        styles={styles}
+        accentColor={c.primary}
+        onSeeAll={() => openCategory(category)}
+        onHorizontalTouchStart={onHorizontalTouchStart}
+        onHorizontalTouchEnd={onHorizontalTouchEnd}
+      />
+    )),
+  ].filter(Boolean);
+
   return (
-    <ScrollView
+    <Animated.FlatList
+      data={shelves}
+      keyExtractor={(item) => item.key}
+      renderItem={({ item }) => item}
+      initialNumToRender={2}
+      maxToRenderPerBatch={2}
+      windowSize={5}
       style={styles.container}
-      contentContainerStyle={{ paddingTop: topInset, paddingBottom: bottomPadding }}
+      contentContainerStyle={{
+        paddingTop: topInset,
+        paddingBottom: bottomPadding,
+      }}
       showsVerticalScrollIndicator={false}
       scrollEventThrottle={16}
       nestedScrollEnabled
       onScroll={onScroll}
       onTouchEnd={onHorizontalTouchEnd}
       onTouchCancel={onHorizontalTouchEnd}
-    >
-      <View style={styles.pageIntro}>
-        <Text style={styles.pageKicker}>THE EVERYDAY EDIT</Text>
-        <Text style={styles.pageTitle}>Shop better. Live lighter.</Text>
-        <Text style={styles.pageSubtitle}>
-          Thoughtful finds from trusted sellers, gathered in one easy place.
-        </Text>
-      </View>
-
-      <LinearGradient
-        colors={[c.primary, c.primaryDark || c.primary, "#172554"]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.hero}
-      >
-        <View style={styles.heroCopy}>
-          <Text style={styles.heroEyebrow}>WEEKEND PICKS</Text>
-          <Text style={styles.heroTitle}>Good things, ready to go.</Text>
-          <Text style={styles.heroDescription}>
-            Fresh drops, useful upgrades, and small luxuries for every kind of
-            day.
-          </Text>
-          <Pressable
-            style={styles.heroButton}
-            onPress={() => navigation.navigate("Stores")}
-          >
-            <Text style={styles.heroButtonText}>Browse stores</Text>
-            <Ionicons name="arrow-forward" size={16} color={c.primary} />
+      ListHeaderComponent={
+        <View>
+          <Pressable style={styles.pageIntro} onPress={() => navigation.navigate("Nearby")}>
+            <Text style={[styles.sectionTitle,{color:c.primary}]}>Nearby shops and services →</Text>
           </Pressable>
-        </View>
-        <View style={styles.heroBadge}>
-          <Ionicons name="sparkles" size={24} color="#fff" />
-          <Text style={styles.heroBadgeText}>Curated{`\n`}for you</Text>
-        </View>
-      </LinearGradient>
+          <Pressable style={styles.pageIntro} onPress={() => navigation.navigate("Services")}>
+            <Text style={[styles.sectionTitle, {color: c.primary}]}>Explore services →</Text>
+          </Pressable>
+          <View style={styles.pageIntro}>
+            <Text style={styles.pageKicker}>THE EVERYDAY EDIT</Text>
+            <Text style={styles.pageTitle}>Shop better. Live lighter.</Text>
+            <Text style={styles.pageSubtitle}>
+              Thoughtful finds from trusted sellers, gathered in one easy place.
+            </Text>
+          </View>
 
-      <View style={styles.serviceStrip}>
-        {[
-          ["flash-outline", "Fast delivery", "Across Ghana"],
-          [
-            "shield-checkmark-outline",
-            "Secure checkout",
-            "Pay with confidence",
-          ],
-          ["refresh-outline", "Easy returns", "Simple and fair"],
-        ].map(([icon, title, detail]) => (
-          <View key={title} style={styles.serviceItem}>
-            <Ionicons name={icon} size={20} color={c.primary} />
-            <View style={styles.serviceCopy}>
-              <Text style={styles.serviceTitle}>{title}</Text>
-              <Text style={styles.serviceDetail}>{detail}</Text>
+          <LinearGradient
+            colors={[c.primary, c.primaryDark || c.primary, "#172554"]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.hero}
+          >
+            <View style={styles.heroCopy}>
+              <Text style={styles.heroEyebrow}>WEEKEND PICKS</Text>
+              <Text style={styles.heroTitle}>Good things, ready to go.</Text>
+              <Text style={styles.heroDescription}>
+                Fresh drops, useful upgrades, and small luxuries for every kind
+                of day.
+              </Text>
+              <Pressable
+                style={styles.heroButton}
+                onPress={() => navigation.navigate("Stores")}
+              >
+                <Text style={styles.heroButtonText}>Browse stores</Text>
+                <Ionicons name="arrow-forward" size={16} color={c.primary} />
+              </Pressable>
             </View>
+            <View style={styles.heroBadge}>
+              <Ionicons name="sparkles" size={24} color="#fff" />
+              <Text style={styles.heroBadgeText}>Curated{`\n`}for you</Text>
+            </View>
+          </LinearGradient>
+
+          <View style={styles.serviceStrip}>
+            {[
+              ["flash-outline", "Fast delivery", "Across Ghana"],
+              [
+                "shield-checkmark-outline",
+                "Secure checkout",
+                "Pay with confidence",
+              ],
+              ["refresh-outline", "Easy returns", "Simple and fair"],
+            ].map(([icon, title, detail]) => (
+              <View key={title} style={styles.serviceItem}>
+                <Ionicons name={icon} size={20} color={c.primary} />
+                <View style={styles.serviceCopy}>
+                  <Text style={styles.serviceTitle}>{title}</Text>
+                  <Text style={styles.serviceDetail}>{detail}</Text>
+                </View>
+              </View>
+            ))}
           </View>
-        ))}
-      </View>
 
-      <View style={styles.section}>
-        <View style={styles.sectionHeading}>
-          <View>
-            <Text style={styles.eyebrow}>FIND YOUR NEXT</Text>
-            <Text style={styles.sectionTitle}>Shop by category</Text>
+          <View style={styles.section}>
+            <View style={styles.sectionHeading}>
+              <View>
+                <Text style={styles.eyebrow}>FIND YOUR NEXT</Text>
+                <Text style={styles.sectionTitle}>Shop by category</Text>
+              </View>
+              <Pressable
+                onPress={() => navigation.navigate("Categories")}
+                hitSlop={8}
+              >
+                <Ionicons name="grid-outline" size={21} color={c.primary} />
+              </Pressable>
+            </View>
+            {curatedCategories.length ? (
+              <NativeViewGestureHandler>
+                <ScrollView
+                  horizontal
+                  directionalLockEnabled
+                  nestedScrollEnabled
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.categoryRow}
+                  onTouchStart={onHorizontalTouchStart}
+                  onTouchMove={onHorizontalTouchStart}
+                  onTouchEnd={onHorizontalTouchEnd}
+                  onTouchCancel={onHorizontalTouchEnd}
+                >
+                  {curatedCategories.map(renderCategory)}
+                </ScrollView>
+              </NativeViewGestureHandler>
+            ) : (
+              <Text style={styles.emptyText}>
+                {loading
+                  ? "Loading collections..."
+                  : "Collections are coming soon."}
+              </Text>
+            )}
           </View>
-          <Pressable
-            onPress={() => navigation.navigate("Categories")}
-            hitSlop={8}
-          >
-            <Ionicons name="grid-outline" size={21} color={c.primary} />
-          </Pressable>
         </View>
-        {curatedCategories.length ? (
-          <NativeViewGestureHandler>
-            <ScrollView
-              horizontal
-              directionalLockEnabled
-              nestedScrollEnabled
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.categoryRow}
-              onTouchStart={onHorizontalTouchStart}
-              onTouchMove={onHorizontalTouchStart}
-              onTouchEnd={onHorizontalTouchEnd}
-              onTouchCancel={onHorizontalTouchEnd}
-            >
-              {curatedCategories.map(renderCategory)}
-            </ScrollView>
-          </NativeViewGestureHandler>
-        ) : (
-          <Text style={styles.emptyText}>
-            {loading
-              ? "Loading collections..."
-              : "Collections are coming soon."}
-          </Text>
-        )}
-      </View>
-
-      {deals.length ? (
-        <StorefrontSection
-          title="Deals worth grabbing"
-          eyebrow="LIMITED-TIME VALUE"
-          products={deals}
-          onProductPress={openProduct}
-          styles={styles}
-          accentColor={c.primary}
-          onSeeAll={() => navigation.navigate("Categories")}
-          onHorizontalTouchStart={onHorizontalTouchStart}
-          onHorizontalTouchEnd={onHorizontalTouchEnd}
-        />
-      ) : null}
-
-      {popular.length ? (
-        <StorefrontSection
-          title="Popular right now"
-          eyebrow="CUSTOMER FAVOURITES"
-          products={popular}
-          onProductPress={openProduct}
-          styles={styles}
-          accentColor={c.primary}
-          onSeeAll={() => navigation.navigate("Categories")}
-          onHorizontalTouchStart={onHorizontalTouchStart}
-          onHorizontalTouchEnd={onHorizontalTouchEnd}
-        />
-      ) : null}
-
-      <Pressable
-        style={styles.collectionBanner}
-        accessibilityRole="button"
-        accessibilityLabel="Open your collections"
-        onPress={() => navigation.navigate("Collections")}
-      >
-        <View style={styles.collectionIcon}>
-          <Ionicons name="bag-handle-outline" size={24} color={c.primary} />
-        </View>
-        <View style={styles.collectionCopy}>
-          <Text style={styles.collectionEyebrow}>MAKE IT YOURS</Text>
-          <Text style={styles.collectionTitle}>Save finds for later</Text>
-          <Text style={styles.collectionDetail}>
-            Build a collection as you browse.
+      }
+      ListFooterComponent={
+        <View style={styles.bottomNote}>
+          <Ionicons name="location-outline" size={18} color={c.primary} />
+          <Text style={styles.bottomNoteText}>
+            Local sellers. Better finds. Delivered to you.
           </Text>
         </View>
-        <Ionicons name="chevron-forward" size={20} color={c.muted} />
-      </Pressable>
-
-      {newArrivals.length ? (
-        <StorefrontSection
-          title="New to the marketplace"
-          eyebrow="JUST LANDED"
-          products={newArrivals}
-          onProductPress={openProduct}
-          styles={styles}
-          accentColor={c.primary}
-          onSeeAll={() => navigation.navigate("Categories")}
-          onHorizontalTouchStart={onHorizontalTouchStart}
-          onHorizontalTouchEnd={onHorizontalTouchEnd}
-        />
-      ) : null}
-
-      {budgetPicks.length ? (
-        <StorefrontSection
-          title="Small prices, great finds"
-          eyebrow="LOWEST-PRICE PICKS"
-          products={budgetPicks}
-          onProductPress={openProduct}
-          styles={styles}
-          accentColor={c.primary}
-          onHorizontalTouchStart={onHorizontalTouchStart}
-          onHorizontalTouchEnd={onHorizontalTouchEnd}
-        />
-      ) : null}
-
-      {categorySections.map(({ category, products: categoryProducts }) => (
-        <StorefrontSection
-          key={category.id || category.name}
-          title={category.name}
-          eyebrow="EXPLORE THE COLLECTION"
-          products={categoryProducts}
-          onProductPress={openProduct}
-          styles={styles}
-          accentColor={c.primary}
-          onSeeAll={() => openCategory(category)}
-          onHorizontalTouchStart={onHorizontalTouchStart}
-          onHorizontalTouchEnd={onHorizontalTouchEnd}
-        />
-      ))}
-
-      <View style={styles.bottomNote}>
-        <Ionicons name="location-outline" size={18} color={c.primary} />
-        <Text style={styles.bottomNoteText}>
-          Local sellers. Better finds. Delivered to you.
-        </Text>
-      </View>
-    </ScrollView>
+      }
+    />
   );
-};
+});
 
 const buildStorefrontStyles = (c) => {
   const cardWidth = 176;

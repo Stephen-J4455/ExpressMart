@@ -65,3 +65,10 @@ export const subscribeTabBarVisibility = (cb) => {
   subscribers.add(cb);
   return () => subscribers.delete(cb);
 };
+
+// Home computes direction on the UI thread and sends only transitions.
+export const setTabBarHidden = (next) => {
+  if (hidden === next) return;
+  hidden = next;
+  emit(next);
+};

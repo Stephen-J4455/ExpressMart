@@ -1,3 +1,5 @@
+import {Trip} from "../maps/Trip";
+import {Directions} from "../maps/Location";
 import React, { useState, useEffect } from "react";
 import {
   View,
@@ -275,6 +277,11 @@ export const OrderDetailScreen = () => {
         </View>
 
         {/* Delivery Address Section */}
+        {shippingAddr.pickup ? <Text style={styles.addressName}>Store pickup</Text> : <>
+          {!!shippingAddr.ghana_post_gps && <Text style={styles.addressName}>{shippingAddr.ghana_post_gps}</Text>}
+          {!!shippingAddr.delivery_notes && <Text style={styles.addressName}>{shippingAddr.delivery_notes}</Text>}
+          {order.status==="shipped" ? <Trip job={order.id} provider={route.params?.isSeller} destination={shippingAddr}/> : <Directions pin={shippingAddr}/>}
+        </>}
         {Object.keys(shippingAddr).length > 0 && (
           <View style={styles.section}>
             <View style={styles.sectionHeader}>

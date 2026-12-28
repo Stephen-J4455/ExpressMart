@@ -1,3 +1,4 @@
+import {StoreDirections} from "../maps/Location";
 import React, {
   useCallback,
   useEffect,
@@ -696,6 +697,10 @@ export const StoreScreen = ({ route, navigation }) => {
                     : "Verified seller on ExpressMart"}
               </Text>
 
+              <StoreDirections sellerId={sellerId}/>
+              <Pressable onPress={() => navigation.navigate("Services", { sellerId })} style={{ paddingVertical: 10 }}>
+                <Text style={{ color: accent, fontWeight: "700" }}>View services & appointments →</Text>
+              </Pressable>
               <View style={styles.headerStatsRow}>
                 {Number(averageRating) >= 4.0 ? (
                   <View style={styles.headerStatChip}>

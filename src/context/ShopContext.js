@@ -450,27 +450,11 @@ export const ShopProvider = ({ children }) => {
       const start = products.length;
       const offset = nextProductsOffsetRef.current ?? start;
 
-      // Resolve the current user id for the personalization layer. The
-      // server only re-ranks on page 0 (offset < PAGE_SIZE), so the id
-      // is technically optional here, but we forward it for symmetry
-      // with the page-0 path. Same auth.getUser() pattern as fetchProducts.
-      let loadMoreUserId = null;
-      if (supabase) {
-        try {
-          const {
-            data: { user: currentUser },
-          } = await supabase.auth.getUser();
-          loadMoreUserId = currentUser?.id || null;
-        } catch {
-          // Non-fatal: anonymous / unauthenticated loadMore is fine.
-        }
-      }
-
+      // Only page zero is personalized. The functions client already
+      // forwards the session, so subsequent pages need no extra auth request.
       let rows = [];
       try {
-        const cachedData = await fetchFromUpstash(offset, PAGE_SIZE, {
-          userId: loadMoreUserId,
-        });
+        const cachedData = await fetchFromUpstash(offset, PAGE_SIZE);
         const cacheSource = cachedData?.cache?.source || "redis";
         console.info(
           `[ShopContext] loadMore products fetched through cached-products (${cacheSource}, offset=${offset})`,
@@ -482,6 +466,7 @@ export const ShopProvider = ({ children }) => {
           `[ShopContext] loadMore failed through cached-products (offset=${offset}); keeping current feed`,
           upstashErr?.message || JSON.stringify(upstashErr),
         );
+        return;
       }
 
       const newProducts = rows.map(mapProduct);

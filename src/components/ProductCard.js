@@ -12,7 +12,8 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useCart } from "../context/CartContext";
+import { isProductPreview } from "../utils/productPreview";
+import { useAddToCart } from "../context/CartContext";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { radius } from "../theme/colors";
@@ -73,12 +74,12 @@ export const ProductCard = ({
   priceLabelLines = 2,
 }) => {
   const { colors: themeColors } = useTheme();
-  const styles = useAppStyles((c) => buildStyles(c));
+  const styles = useAppStyles(buildStyles);
   const navigation = useNavigation();
   const route = useRoute();
   const insets = useSafeAreaInsets();
   const { isAuthenticated } = useAuth();
-  const { addToCart } = useCart();
+  const addToCart = useAddToCart();
   const toast = useToast();
   const [activeImageIndex, setActiveImageIndex] = useState(0);
   const [showVariantModal, setShowVariantModal] = useState(false);
@@ -210,8 +211,11 @@ export const ProductCard = ({
     product.thumbnails && product.thumbnails.length > 0
       ? product.thumbnails
       : [product.thumbnail];
-  const imageUrls = images.map((image) =>
-    resolveMediaUrl(image, R2_FOLDERS.PRODUCTS),
+  const imageUrls = images.map((image, index) =>
+    resolveMediaUrl(
+      index === 0 && isProductPreview(product.thumbnail) ? product.thumbnail : image,
+      R2_FOLDERS.PRODUCTS,
+    ),
   );
 
   // theme is an object from themeColors.getTheme() or undefined
@@ -414,7 +418,7 @@ export const ProductCard = ({
         </Pressable>
 
         {/* Variant Selection Modal */}
-        <Modal
+        {showVariantModal && <Modal
           visible={showVariantModal}
           animationType="fade"
           transparent
@@ -540,7 +544,7 @@ export const ProductCard = ({
               </Pressable>
             </View>
           </View>
-        </Modal>
+        </Modal>}
       </>
     );
   }
@@ -727,7 +731,7 @@ export const ProductCard = ({
       </Pressable>
 
       {/* Variant Selection Modal */}
-      <Modal
+      {showVariantModal && <Modal
         visible={showVariantModal}
         animationType="fade"
         transparent
@@ -836,7 +840,7 @@ export const ProductCard = ({
             </Pressable>
           </View>
         </View>
-      </Modal>
+      </Modal>}
     </>
   );
 };

@@ -1,4 +1,6 @@
 import "react-native-gesture-handler";
+import {Nearby,BusinessMap} from "./src/maps/Location";
+import {Rider} from "./src/maps/Trip";
 import {
   NavigationContainer,
   DefaultTheme,
@@ -14,7 +16,6 @@ import {
   View,
   StyleSheet,
   Animated,
-  Easing,
   Pressable,
   Platform,
   Image,
@@ -27,6 +28,7 @@ import {
 } from "react-native-safe-area-context";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import Reanimated, { useSharedValue, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { subscribeTabBarVisibility } from "./src/utils/tabBarAutoHide";
 import { radius } from "./src/theme/colors";
 import * as Linking from "expo-linking";
@@ -57,6 +59,9 @@ import { CartScreen } from "./src/screens/CartScreen";
 import { AccountScreen } from "./src/screens/AccountScreen";
 import { SearchScreen } from "./src/screens/SearchScreen";
 import { SearchResultsScreen } from "./src/screens/SearchResultsScreen";
+import { Services, ServiceDetail } from "./src/services/marketplace/Catalog";
+import { ServiceStudio } from "./src/services/marketplace/Studio";
+import { Bookings } from "./src/services/marketplace/Bookings";
 import { ProductDetailScreen } from "./src/screens/ProductDetailScreen";
 import { AuthScreen } from "./src/screens/AuthScreen";
 import { OnboardingScreen } from "./src/screens/OnboardingScreen";
@@ -260,7 +265,11 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
 
   const [hidden, setHidden] = React.useState(false);
   // 1 = fully visible, 0 = fully hidden (drives slide + fade together)
-  const visibility = useRef(new Animated.Value(1)).current;
+  const visibility = useSharedValue(1);
+  const barStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: (1 - visibility.value) * (130 + bottomInset) }],
+    opacity: visibility.value,
+  }));
   const selectedTabScale = useRef(new Animated.Value(1)).current;
   const activeIndicatorX = useRef(new Animated.Value(0)).current;
   const floatingBubbleX = useRef(new Animated.Value(0)).current;
@@ -281,12 +290,7 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
   useEffect(() => {
     const unsubscribe = subscribeTabBarVisibility((shouldHide) => {
       setHidden(shouldHide);
-      Animated.timing(visibility, {
-        toValue: shouldHide ? 0 : 1,
-        duration: 220,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: useNativeAnimationDriver,
-      }).start();
+      visibility.value = withTiming(shouldHide ? 0 : 1, { duration: 220 });
     });
     return unsubscribe;
   }, [visibility]);
@@ -350,24 +354,9 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
   const inactiveColor = colors.muted;
 
   return (
-    <Animated.View
+    <Reanimated.View
       pointerEvents={hidden ? "none" : "auto"}
-      style={[
-        tabStyles.dockedWrapper,
-        {
-          transform: [
-            {
-              // Fixed clearance (icon block + paddings + worst-case safe area)
-              // guarantees the bar ends up entirely off-screen — no sliver left.
-              translateY: visibility.interpolate({
-                inputRange: [0, 1],
-                outputRange: [130 + bottomInset, 0],
-              }),
-            },
-          ],
-          opacity: visibility,
-        },
-      ]}
+      style={[tabStyles.dockedWrapper, barStyle]}
     >
       <View
         style={[
@@ -585,7 +574,7 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
           </LinearGradient>
         </Pressable>}
       </View>
-    </Animated.View>
+    </Reanimated.View>
   );
 };
 
@@ -1172,6 +1161,11 @@ const linking = {
           orderId: (orderId) => orderId,
         },
       },
+      Nearby: "nearby",
+      Services: "services",
+      ServiceDetail: "services/:id",
+      ServiceStudio: "service-studio",
+      Bookings: "bookings",
       ProductDetail: {
         path: "product/:productId",
         parse: {
@@ -1446,6 +1440,13 @@ const AuthenticatedApp = () => {
         <Stack.Screen name="Categories" component={CategoriesScreen} />
         <Stack.Screen name="Store" component={StoreScreen} />
         <Stack.Screen name="Stores" component={StoresScreen} />
+        <Stack.Screen name="Nearby" component={Nearby} />
+        <Stack.Screen name="BusinessMap" component={withAuthGate(BusinessMap,"Business map","Sign in to manage your location.")} />
+        <Stack.Screen name="Rider" component={withAuthGate(Rider,"Rider","Sign in to join a delivery.")} />
+        <Stack.Screen name="Services" component={Services} />
+        <Stack.Screen name="ServiceDetail" component={ServiceDetail} />
+        <Stack.Screen name="Bookings" component={withAuthGate(Bookings, "My bookings", "Sign in to manage your appointments.")} />
+        <Stack.Screen name="ServiceStudio" component={withAuthGate(ServiceStudio, "Service studio", "Sign in to offer a service.")} />
         <Stack.Screen name="ProductDetail" component={ProductDetailScreen} />
         <Stack.Screen
           name="ProductDetailBySku"
@@ -1634,7 +1635,7 @@ const OnboardingGate = ({ children }) => {
 // switches, React Navigation never re-renders its screens, and memoized
 // children (e.g. FeedScreen's ReelItem) skip the re-render — leaving some
 // parts stuck on the old theme.
-const NavigationWithTheme = () => {
+const NavigationWithTheme = ({ serviceId }) => {
   const { colors, isDark } = useTheme();
   // The nav theme is derived from the context palette (stable reference per
   // theme). We do NOT set a `key` on NavigationContainer — that would remount
@@ -1653,6 +1654,10 @@ const NavigationWithTheme = () => {
       ref={navigationRef}
       theme={theme}
       linking={navigationLinking}
+      initialState={Platform.OS === "web" && serviceId ? {
+        index: 1,
+        routes: [{ name: "Main" }, { name: "ServiceDetail", params: { id: serviceId } }],
+      } : undefined}
     >
       <StatusBar style={isDark ? "light" : "dark-content"} />
       <TagAIAssistantProvider>
@@ -1682,7 +1687,7 @@ function PaystackVerificationWatcher() {
   return null;
 }
 
-export default function App() {
+export default function App({ serviceId } = {}) {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
@@ -1699,7 +1704,7 @@ export default function App() {
                       <ChatProvider>
                         <AdsProvider>
                           <DeepLinkHandler />
-                          <NavigationWithTheme />
+                          <NavigationWithTheme serviceId={serviceId} />
                         </AdsProvider>
                       </ChatProvider>
                     </OrderProvider>

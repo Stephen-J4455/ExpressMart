@@ -58,6 +58,10 @@
       "destination": "/api/index?__expoPath=/categories/:categorySlug"
     },
     {
+      "source": "/services/:id",
+      "destination": "/api/index?__expoPath=/services/:id"
+    },
+    {
       "source": "/product/:productId",
       "destination": "/api/index?__expoPath=/product/:productId"
     },

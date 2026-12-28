@@ -1,3 +1,6 @@
+import {AddressFields,addressExtras} from "../maps/Location";
+import {useRoutes,Estimate} from "../maps/Location";
+import {Btn} from "../services/marketplace/ui";
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
@@ -115,10 +118,16 @@ export const CheckoutScreen = ({ navigation }) => {
   // Calculate total shipping fees from cart items (per-product shipping_fee set by sellers)
   // NOTE: Service fee is NOT added to the customer total. It is deducted from the seller's
   // subaccount share internally by Paystack. Customer only pays product subtotal + shipping.
+  const [pickup,setPickup]=useState(false);
+  const routeQuote=useRoutes(selectedAddress && items.length ? {addressId:selectedAddress.id,pickup}:null,
+    [user?.id,selectedAddress,items.map(i=>[i.product?.id,i.price,i.quantity])]);
+  const routes=routeQuote.data?.routes||{};
   const totalShippingFee = items.reduce((sum, item) => {
+    const seller=item.product?.seller_id;
+    if(routes[seller?.id||seller]) return sum;
     const productShippingFee = parseFloat(item.product?.shipping_fee || 0);
     return sum + productShippingFee * item.quantity;
-  }, 0);
+  }, Object.values(routes).reduce((sum,r)=>sum+r.fee,0));
 
   // Does a coupon cover a given cart line? Handles legacy single-store scope,
   // the newer multi-store array, category scope and the max-product-price cap.
@@ -195,7 +204,7 @@ export const CheckoutScreen = ({ navigation }) => {
   const deliveryItems = items.map(({ product, quantity, size, color }) => ({
     product_id: product?.id, quantity, size: size ?? null, color: color ?? null,
   }));
-  const deliveryKey = JSON.stringify([user?.id, selectedAddress?.id, appliedCoupon?.id, deliveryItems]);
+  const deliveryKey = JSON.stringify([user?.id, selectedAddress?.id, routeQuote.data?.id, pickup, appliedCoupon?.id, deliveryItems]);
   const currentQuote = payingOnDelivery && deliveryQuote?.key === deliveryKey ? deliveryQuote : null;
   const checkoutTotal = currentQuote?.total ?? grandTotal;
   const summarySubtotal = currentQuote?.subtotal ?? total;
@@ -374,6 +383,7 @@ export const CheckoutScreen = ({ navigation }) => {
   useEffect(() => {
     if (!user) return;
     setAddresses(contextAddresses || []);
+    setSelectedAddress(prev=>prev&&contextAddresses?.find(a=>a.id===prev.id)||null);
 
     if (
       (!contextAddresses || contextAddresses.length === 0) &&
@@ -495,6 +505,7 @@ export const CheckoutScreen = ({ navigation }) => {
     if (address) {
       setEditingAddress(address);
       setNewAddress({
+        ...addressExtras(address),
         full_name: address.full_name || "",
         phone: address.phone || "",
         street_address: address.street_address || "",
@@ -539,6 +550,7 @@ export const CheckoutScreen = ({ navigation }) => {
         const { data, error } = await supabase
           .from("express_addresses")
           .update({
+            ...addressExtras(newAddress),
             full_name: newAddress.full_name,
             phone: newAddress.phone,
             street_address: newAddress.street_address,
@@ -636,6 +648,7 @@ export const CheckoutScreen = ({ navigation }) => {
     // One initialization at a time — a second would create a second
     // Paystack transaction even though the reference differs per attempt.
     if (checkoutInitRef.current) return;
+    if(selectedAddress&&!routeQuote.data) return toast.error("Delivery",routeQuote.error||"Checking delivery options");
     if (!selectedAddress) {
       toast.error("Error", "Please add a delivery address");
       return;
@@ -688,6 +701,7 @@ export const CheckoutScreen = ({ navigation }) => {
           action: "place-order",
           reference: codReference,
           addressId: selectedAddress.id,
+          routeQuote:routeQuote.data.id,
           couponId: appliedCoupon?.id ?? null,
           expectedTotal: Math.round((checkoutTotal + Number.EPSILON) * 100) / 100,
           items: deliveryItems,
@@ -724,6 +738,7 @@ export const CheckoutScreen = ({ navigation }) => {
       // subtotal + shipping − promo discount (discount clamped server-side).
       const orderData = {
         shippingAddress: selectedAddress,
+        routeQuote:routeQuote.data.id,
         paymentMethod,
         shippingFee: totalShippingFee,
         discountAmount: promoDiscount,
@@ -1001,6 +1016,10 @@ export const CheckoutScreen = ({ navigation }) => {
           )}
         </View>
 
+        {!!selectedAddress && <View style={styles.section}>
+          <Estimate quote={routeQuote}/>
+          {(pickup||routeQuote.data?.canPickup||routeQuote.error)&&<Btn secondary onPress={()=>setPickup(!pickup)}>{pickup?"Switch to delivery":"Check store pickup"}</Btn>}
+        </View>}
         {/* Add / Edit Address Form */}
         {showAddAddress && (
           <View style={styles.section}>
@@ -1055,6 +1074,7 @@ export const CheckoutScreen = ({ navigation }) => {
                 placeholderTextColor={themeColors.muted}
               />
             </View>
+            <AddressFields value={newAddress} set={setNewAddress}/>
             <View style={styles.formButtons}>
               <Pressable
                 style={styles.cancelButton}

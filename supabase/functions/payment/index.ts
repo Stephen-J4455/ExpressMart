@@ -168,6 +168,10 @@ serve(async (req) => {
     }
 
     const body = await req.json();
+    // Booking references must only be settled by service-payment.
+    if (String(body?.reference || "").startsWith("svc-")) {
+      throw new Error("Use service checkout for this reference");
+    }
     const action = body?.action ?? null;
     console.log("payment function invoked", {
       action,
@@ -374,6 +378,9 @@ serve(async (req) => {
         },
       );
       const paystackData = await paystackResponse.json();
+      if (String(paystackData?.data?.reference || "").startsWith("svc-")) {
+        throw new Error("This transaction belongs to service checkout");
+      }
       if (
         !paystackResponse.ok ||
         !paystackData?.status ||
@@ -557,13 +564,16 @@ serve(async (req) => {
       if (!reference) throw new Error("reference is required");
 
       const paystackResponse = await fetch(
-        `https://api.paystack.co/transaction/verify/${reference}`,
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
         {
           method: "GET",
           headers: { Authorization: `Bearer ${paystackSecretKey}` },
         },
       );
       const paystackData = await paystackResponse.json();
+      if (String(paystackData?.data?.reference || "").startsWith("svc-")) {
+        throw new Error("This transaction belongs to service checkout");
+      }
       if (
         !paystackResponse.ok ||
         !paystackData?.status ||
@@ -763,6 +773,20 @@ serve(async (req) => {
         totalShippingFee += itemShipping;
       });
 
+      const address = orderData?.shippingAddress;
+      const pricing = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      const {data: routes, error: routeError} = await pricing.rpc("delivery_routes", {
+        buyer: user.id, address: address?.id ?? null, quote: orderData?.routeQuote ?? null,
+        pin: {latitude:address?.latitude, longitude:address?.longitude},
+        totals: Object.fromEntries(Object.entries(groups).map(([id,g])=>[id,g.subtotal])),
+      });
+      if (routeError) throw new Error("Refresh your delivery estimate");
+      for (const sid of Object.keys(routes)) {
+        const fee = Number(routes[sid].fee);
+        totalShippingFee += fee - groups[sid].shippingFee;
+        groups[sid].shippingFee = fee;
+      }
+
       // Compute per-seller service fee (% of that seller's product subtotal)
       // Service fee is deducted from the seller's subaccount share — NOT added to customer total
       let totalServiceFee = 0;
@@ -781,9 +805,11 @@ serve(async (req) => {
       const grossTotal = subtotal + totalShippingFee;
       const discountAmount = Math.max(
         0,
-        Math.min(clientDiscountAmount, grossTotal),
+        Math.min(clientDiscountAmount, subtotal),
       );
       const customerTotal = grossTotal - discountAmount;
+      if (Object.keys(routes).length && Math.round(Number(amount)*100)!==Math.round(customerTotal*100))
+        throw new Error("Refresh your delivery estimate");
 
       console.log("💰 Fee breakdown:", {
         subtotal,
@@ -943,6 +969,8 @@ serve(async (req) => {
         reference,
         metadata: {
           breakdown: groups,
+          checkout_user: user.id,
+          route_quote: orderData?.routeQuote ?? null,
           discount_amount: discountAmount,
           coupon_code: couponCode,
         },
@@ -1146,7 +1174,7 @@ serve(async (req) => {
 
     // Verify payment with Paystack
     const paystackResponse = await fetch(
-      `https://api.paystack.co/transaction/verify/${reference}`,
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
       {
         method: "GET",
         headers: {
@@ -1156,6 +1184,9 @@ serve(async (req) => {
     );
 
     const paystackData = await paystackResponse.json();
+      if (String(paystackData?.data?.reference || "").startsWith("svc-")) {
+        throw new Error("This transaction belongs to service checkout");
+      }
 
     // Initialize Supabase client
     const supabaseClient = createClient(
@@ -1343,8 +1374,18 @@ serve(async (req) => {
         ? Math.round(((subtotal * serviceFeePercentage) / 100) * 100) / 100
         : 0;
 
-    // Accept shipping fee from client or compute from products (use larger value for safety)
+    // Recover the destination locked before redirecting to Paystack.
     let shippingAddress = orderData?.shippingAddress ?? null;
+    const locked = paystackData.data.metadata;
+    if (locked?.checkout_user && locked.checkout_user !== user.id) throw new Error("Checkout owner mismatch");
+    if (locked?.route_quote) {
+      const { data: snapshot, error } = await writeClient.from("express_route_quotes")
+        .select("destination,address_id").eq("id",locked.route_quote).eq("user_id",user.id).single();
+      if (error || !snapshot) throw new Error("Cannot recover delivery quote");
+      if (!Object.keys(snapshot.destination).length) {
+        shippingAddress = {pickup:true,full_name:shippingAddress?.full_name,phone:shippingAddress?.phone};
+      } else shippingAddress = snapshot.address_id ? snapshot.destination : {...shippingAddress,...snapshot.destination};
+    }
     if (!shippingAddress) {
       const { data: fallbackAddresses, error: fallbackAddressError } =
         await supabaseClient
@@ -1368,9 +1409,10 @@ serve(async (req) => {
         "Shipping address is missing for this payment verification request",
       );
     }
-    const clientShippingFee = orderData?.shippingFee ?? 0;
-    const overallShippingFee =
-      Math.max(clientShippingFee, totalShippingFee) || 0;
+    const lockedGroups = locked?.checkout_user ? locked.breakdown : null;
+    const overallShippingFee = lockedGroups
+      ? Object.values(lockedGroups).reduce<number>((sum,g:any)=>sum+Number(g.shippingFee),0)
+      : totalShippingFee;
 
     // Customer-facing total: subtotal + shipping − promo discount.
     // Service fee is deducted from seller subaccount shares — it does NOT appear
@@ -1379,7 +1421,7 @@ serve(async (req) => {
     const grossTotal = subtotal + overallShippingFee;
     const orderDiscountAmount = Math.max(
       0,
-      Math.min(Number(orderData?.discountAmount ?? 0), grossTotal),
+      Math.min(Number(locked?.discount_amount ?? orderData?.discountAmount ?? 0), grossTotal),
     );
     const total = grossTotal - orderDiscountAmount;
     // Pro-rata factor used to scale each seller's order totals so the per-seller
@@ -1425,6 +1467,15 @@ serve(async (req) => {
 
     const sellerIds = Object.keys(groups);
 
+    if (lockedGroups) {
+      if (sellerIds.length !== Object.keys(lockedGroups).length || Math.round(total*100)!==Number(paystackData.data.amount))
+        throw new Error("Paid cart changed. Contact support with your reference.");
+      for (const id of sellerIds) {
+        if (Math.round(groups[id].subtotal*100)!==Math.round(Number(lockedGroups[id]?.subtotal)*100))
+          throw new Error("Paid cart changed. Contact support with your reference.");
+        groups[id].shippingFee = Number(lockedGroups[id].shippingFee);
+      }
+    }
     const createdOrders: any[] = [];
 
     for (const sid of sellerIds) {
@@ -1753,7 +1804,7 @@ serve(async (req) => {
     return new Response(
       JSON.stringify({
         success: false,
-        error: error.message,
+        error: error instanceof Error ? error.message : "Payment request failed",
       }),
       {
         headers: { ...corsHeaders, "Content-Type": "application/json" },

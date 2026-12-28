@@ -11,6 +11,7 @@ const respond = (data: unknown, status = 200) => Response.json(data, { status, h
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const checkoutErrors = new Set([
+  "Refresh your delivery estimate",
   "Invalid checkout reference",
   "Choose a valid delivery address",
   "Your cart is empty",
@@ -71,6 +72,7 @@ Deno.serve(async (request) => {
     const { data, error } = await client.rpc("place_pay_on_delivery_order", {
       p_user_id: user.id,
       p_address_id: body.addressId,
+      p_route_quote: body.routeQuote ?? null,
       p_reference: body.reference,
       p_items: body.items,
       p_expected_total: body.expectedTotal,
@@ -91,7 +93,7 @@ Deno.serve(async (request) => {
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${serviceKey}` },
           body: JSON.stringify({
             order_id: order.id, seller_id: order.seller_id, order_number: order.order_number,
-            amount: order.total, to_phone: phone, store_name: seller.name,
+            amount: order.total, to_phone: phone, store_name: seller?.name,
           }),
         });
         if (!response.ok) console.warn("Seller order notification failed", order.id, response.status);

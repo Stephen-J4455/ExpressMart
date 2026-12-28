@@ -27,6 +27,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
+import { dimensionSuffix, isProductPreview } from "../utils/productPreview";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { ProductPhotoCropper } from "../components/ProductPhotoCropper";
@@ -1705,23 +1706,29 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   const handleRemoveExistingImage = async (url) => {
     if (!editingProduct || removingImageUrl) return;
     const next = existingImageUrls.filter((u) => u !== url);
+    const preview = isProductPreview(editingProduct.thumbnail) ? editingProduct.thumbnail : null;
+    const removedCover = url === existingImageUrls[0];
+    const thumbnail = (!removedCover && preview) || next[0] || null;
     setRemovingImageUrl(url);
     try {
       await deleteProductImageFromStorage(url);
       await updateProduct(editingProduct.id, {
-        thumbnail: next[0] || null,
+        thumbnail,
         thumbnails: next.length ? next : null,
         status: "active",
       });
+      if (removedCover && preview && preview !== url) {
+        deleteMediaByUrl(preview).catch((error) => console.warn("Preview cleanup failed", error));
+      }
       setExistingImageUrls(next);
       setEditingProduct((p) =>
-        p ? { ...p, thumbnail: next[0] || null, thumbnails: next } : p,
+        p ? { ...p, thumbnail, thumbnails: next } : p,
       );
       setViewingProduct((p) =>
         p && p.id === editingProduct.id
           ? {
               ...p,
-              thumbnail: next[0] || null,
+              thumbnail,
               thumbnails: next,
               status: "active",
             }
@@ -1826,6 +1833,8 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             key: result.uri,
             compressed: {
               uri: result.uri,
+              width: result.width,
+              height: result.height,
               originalSize: asset.fileSize || 0,
               compressedSize: info?.size || 0,
               pickedFile: null,
@@ -1866,7 +1875,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     setModalVisible(false);
   };
 
-  const uploadImage = async (uri) => {
+  const uploadImage = async (uri, preview = null) => {
     const getExt = (u) => {
       const seg = u?.split("?")[0]?.split("/").pop() || "";
       const ext = seg.includes(".")
@@ -1875,7 +1884,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       if (!ext || ext.length > 5) return "jpg";
       return ext === "jpeg" ? "jpg" : ext;
     };
-    const compressed = imageCompression[uri];
+    const compressed = preview || imageCompression[uri];
     if (!compressed) throw new Error("Product photo is still being prepared");
     const ext = compressed.fileName?.split(".").pop() || getExt(compressed.uri);
     const productSegment = storageSegment(title, "product");
@@ -1883,7 +1892,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     const storeFolder = `${storeSegment}-${sellerId || "unknown"}`;
     const fileName = `${productSegment}-${Date.now()}-${Math.random()
       .toString(36)
-      .substring(7)}.${ext}`;
+      .substring(7)}${preview ? "-preview" : ""}${dimensionSuffix(compressed.width, compressed.height)}.${ext}`;
     const r2Folder = `${R2_FOLDERS.PRODUCTS}/products/${storeFolder}`;
 
     // Upload to Cloudflare R2 via presigned URL (web Blob / native bytes).
@@ -1895,6 +1904,27 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       contentType: compressed.contentType,
     });
     return publicUrl;
+  };
+
+  // Only the cover needs a smaller variant. Keep full images in thumbnails
+  // for product detail and fall back to the cover if preview creation fails.
+  const uploadCoverPreview = async (uri) => {
+    const source = imageCompression[uri];
+    if (!source || Math.max(source.width, source.height) <= 800) return null;
+    let context, image;
+    try {
+      context = ImageManipulator.manipulate(source.uri);
+      context.resize(source.width >= source.height ? { width: 800 } : { height: 800 });
+      image = await context.renderAsync();
+      const result = await image.saveAsync({ compress: 0.76, format: SaveFormat.JPEG });
+      return await uploadImage(uri, { ...result, fileName: "preview.jpg", contentType: "image/jpeg" });
+    } catch (error) {
+      console.warn("Using original cover for feed", error?.message);
+      return null;
+    } finally {
+      image?.release();
+      context?.release();
+    }
   };
 
   const uploadImages = async (uris) =>
@@ -2844,7 +2874,10 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         allow_pay_on_delivery: allowPayOnDelivery,
         specifications: Object.keys(specsObj).length ? specsObj : null,
       };
-      productData.thumbnail = merged[0] || null;
+      const preview = existingImageUrls.length
+        ? (isProductPreview(editingProduct?.thumbnail) ? editingProduct.thumbnail : null)
+        : imageUris.length ? await uploadCoverPreview(imageUris[0]) : null;
+      productData.thumbnail = preview || merged[0] || null;
       productData.thumbnails = merged.length ? merged : null;
       productData.video_url = editingProduct ? existingVideoUrl || null : null;
       productData.r2_video_key = editingProduct
@@ -3246,10 +3279,22 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           onPress={openCreateModal}
         >
           <Ionicons name="add-circle-outline" size={18} color="#fff" />
-          <Text style={styles.primaryButtonText}>Add New</Text>
+          <Text style={styles.primaryButtonText}>Add product</Text>
         </TouchableOpacity>
       </View>
 
+      <TouchableOpacity style={{paddingVertical:14}} disabled={!sellerId} onPress={()=>nav.navigate("BusinessMap",{sellerId})}>
+        <Text style={{color:accent,fontWeight:"700"}}>Business location, pickup and delivery rates →</Text>
+      </TouchableOpacity>
+      <View style={[styles.sectionHeaderRow, { marginBottom: 12 }]}>
+        <TouchableOpacity style={[styles.primaryButton, { backgroundColor: accent }]} onPress={() => nav.navigate("ServiceStudio", { create: true })}>
+          <Ionicons name="briefcase-outline" size={18} color="#fff" />
+          <Text style={styles.primaryButtonText}>Offer a service</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => nav.navigate("Bookings", { provider: true })}>
+          <Text style={{ color: accent, fontWeight: "700" }}>Bookings & quotes</Text>
+        </TouchableOpacity>
+      </View>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}

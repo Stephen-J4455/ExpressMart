@@ -400,3 +400,15 @@ export function getItemListStructuredData(items, getName, getPath) {
     })),
   };
 }
+
+export async function getPublicService(id) {
+  if (!isUuid(id)) return null;
+  const { data } = await supabase
+    .from("express_services")
+    .select("title,description,media,seller:express_sellers!inner(is_active)")
+    .eq("id", id)
+    .eq("status", "active")
+    .eq("seller.is_active", true)
+    .maybeSingle();
+  return data;
+}

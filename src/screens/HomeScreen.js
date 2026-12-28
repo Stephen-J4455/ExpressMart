@@ -4,19 +4,22 @@
 // same AppHeader, theme tokens, and floating bottom-nav patterns.
 //
 // Filter tabs:
-//   For You       — default, uses the ShopContext product feed (Upstash-cached)
+//   All           — mixed product and service feed
+//   Products      — product feed only
+//   Services      — service cards and directory shortcut
 //   Following     — products from sellers the user follows (express_follows)
 //   Trending      — highest rated / discounted active products
 //   New Arrivals  — most recently added active products
 // ---------------------------------------------------------------------------
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Animated from "react-native-reanimated";
+import { useHomeScroll } from "../hooks/useHomeScroll";
+import { createFeedVisibility, mixProductVideos } from "../utils/homeFeed";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
-  FlatList,
+  AppState,
   Image,
   Platform,
   Pressable,
@@ -43,9 +46,12 @@ import { FeedCardPlaceholder } from "../components/FeedCardPlaceholder";
 import { ProductCard } from "../components/ProductCard";
 import { AdRenderer } from "../components/AdBanner";
 import { StorefrontHomeScreen } from "./StorefrontHomeScreen";
+import { listings } from "../services/marketplace/api";
+import { mixServices, homeServiceRows } from "../services/marketplace/model";
+import { Listing } from "../services/marketplace/Listing";
 import { useShop } from "../context/ShopContext";
 import { useChat } from "../context/ChatContext";
-import { useCart } from "../context/CartContext";
+import { useAddToCart, useCart } from "../context/CartContext";
 import { useTagAIAssistant } from "../context/TagAIAssistantContext";
 import { compressProductImage } from "../utils/compressImage";
 import { TagAIProductCardRow } from "../components/tagai/TagAIProductCard";
@@ -58,17 +64,15 @@ import { supabase } from "../lib/supabase";
 import { flashSaleService } from "../services/flashSaleService";
 import { loadHiddenSellers } from "../utils/hiddenSellers";
 import { injectAdsIntoProducts } from "../utils/adPlacement";
-import { updateTabBarOnScroll, showTabBar } from "../utils/tabBarAutoHide";
 import { useNavigationPreferences } from "../context/NavigationPreferencesContext";
 
 const HomeHorizontalScrollView =
   Platform.OS === "web" ? ScrollView : GestureScrollView;
 
-const FILTERS = ["For You", "Following", "Trending", "New Arrivals"];
+const FILTERS = ["All", "Products", "Services", "Nearby", "Following", "Trending", "New Arrivals"];
 // Number of categories shown in the horizontal strip on Home — ranked by the
 // most active products. Tapping "See More" opens the full Categories tab.
 const TOP_CATEGORIES_LIMIT = 5;
-const NATIVE_FEED_PREFETCH_VIEWPORTS = 20;
 const HOME_CATEGORIES_CACHE_KEY = "expressmart.cache.home_categories";
 // Skeleton cards rendered in place of feed cards during the initial load.
 // Rendered through the same FlatList as the real cards so the loading state
@@ -81,30 +85,32 @@ const DESKTOP_RAIL_WIDTH = 400;
 const CART_RAIL_BREAKPOINT = 1280;
 const CART_RAIL_WIDTH = 360;
 
-const getFeedProductId = (item) => {
-  if (item?.__type === "product_video") return item.product?.id;
-  if (item?.__type) return null;
-  return item?.id;
-};
-
-const areHomeFeedItemPropsEqual = (previous, next) =>
-  previous.item === next.item &&
-  previous.isVideoActive === next.isVideoActive &&
-  previous.isPlaybackAllowed === next.isPlaybackAllowed &&
-  previous.loadImages === next.loadImages &&
-  previous.navigation === next.navigation &&
-  previous.styles === next.styles &&
-  previous.lockPager === next.lockPager;
-
 const HomeFeedItem = memo(function HomeFeedItem({
   item,
-  isVideoActive,
-  isPlaybackAllowed,
-  loadImages,
+  index,
+  visibility,
   navigation,
   styles,
   lockPager,
 }) {
+  const [loadImages, setLoadImages] = useState(() => visibility.nearby(index));
+  const [isVideoActive, setVideoActive] = useState(false);
+  useEffect(() => {
+    if (loadImages) return;
+    const load = () => setLoadImages(true);
+    if (visibility.nearby(index)) load();
+    else return visibility.subscribe(index, load);
+  }, [visibility, index, loadImages]);
+  useEffect(() => {
+    if (item?.__type !== "product_video") return;
+    const sync = () => setVideoActive(visibility.playing(item.id));
+    sync();
+    return visibility.subscribe(item.id, sync);
+  }, [visibility, item?.id, item?.__type]);
+
+  if (item?.__type === "service") {
+    return <View style={styles.cardWrap}><Listing item={item.service} nav={navigation} feed load={loadImages} /></View>;
+  }
   if (item?.__type === "flash_sale_row") {
     return (
       <View style={styles.flashSaleSection}>
@@ -178,7 +184,6 @@ const HomeFeedItem = memo(function HomeFeedItem({
         <FeedProductCard
           product={item.product}
           isVideoActive={isVideoActive}
-          isPlaybackAllowed={isPlaybackAllowed}
           loadImages={loadImages}
         />
       </View>
@@ -194,7 +199,7 @@ const HomeFeedItem = memo(function HomeFeedItem({
       />
     </View>
   );
-}, areHomeFeedItemPropsEqual);
+});
 
 export const HomeScreen = ({ navigation }) => {
   const isFocused = useIsFocused();
@@ -204,20 +209,12 @@ export const HomeScreen = ({ navigation }) => {
   const { width, isDesktop: isWideScreen } = useResponsive();
   const isDesktop = Platform.OS === "web" && isWideScreen;
   const showCartRail = isDesktop && width >= CART_RAIL_BREAKPOINT;
-  const { conversations, unreadCounts } = useChat();
-  const {
-    addToCart,
-    items: cartItems,
-    total: cartTotal,
-    itemCount,
-  } = useCart();
-  const {
-    messages: aiMessages,
-    isThinking: aiIsThinking,
-    sendMessage,
-  } = useTagAIAssistant();
-  const [miniAiInput, setMiniAiInput] = useState("");
-  const [miniAiVisionImage, setMiniAiVisionImage] = useState(null);
+  const showHomeSideBySide = isDesktop && width >= 1680;
+  const [pane, setPane] = useState(homeStyle === "classic" ? 1 : 0);
+  const [bothMounted, setBothMounted] = useState(showHomeSideBySide);
+  const feedActive = showHomeSideBySide || pane === 0;
+  const classicActive = showHomeSideBySide || pane === 1;
+  const preparePanes = useCallback(() => setBothMounted(true), []);
   const [pagerWidth, setPagerWidth] = useState(width);
   const [pagerScrollEnabled, setPagerScrollEnabled] = useState(true);
   const pagerRef = useRef(null);
@@ -231,17 +228,25 @@ export const HomeScreen = ({ navigation }) => {
     }
     setPagerScrollEnabled(!locked);
   }, []);
-  const handlePagerScroll = useCallback((event) => {
-    const offsetX = event.nativeEvent.contentOffset.x;
-    if (pagerLockedRef.current) {
-      const lockedOffset = pagerOffsetRef.current;
-      if (Math.abs(offsetX - lockedOffset) > 0.5) {
-        pagerRef.current?.scrollTo({ x: lockedOffset, animated: false });
+  const handlePagerScroll = useCallback(
+    (event) => {
+      const offsetX = event.nativeEvent.contentOffset.x;
+      if (pagerLockedRef.current) {
+        const lockedOffset = pagerOffsetRef.current;
+        if (Math.abs(offsetX - lockedOffset) > 0.5) {
+          pagerRef.current?.scrollTo({ x: lockedOffset, animated: false });
+        }
+        return;
       }
-      return;
-    }
-    pagerOffsetRef.current = offsetX;
-  }, []);
+      const previous = pagerOffsetRef.current;
+      pagerOffsetRef.current = offsetX;
+      if (!bothMounted && Math.abs(offsetX - previous) > 0) preparePanes();
+      if (previous >= pagerWidth / 2 !== offsetX >= pagerWidth / 2) {
+        setPane(offsetX >= pagerWidth / 2 ? 1 : 0);
+      }
+    },
+    [bothMounted, pagerWidth, preparePanes],
+  );
   const { fetchAdsByPlacement } = useAds();
   const {
     products,
@@ -252,67 +257,26 @@ export const HomeScreen = ({ navigation }) => {
     loadingMore,
     followedSellers,
   } = useShop();
-  const recentConversations = useMemo(
-    () =>
-      [...(conversations || [])]
-        .sort(
-          (a, b) =>
-            new Date(b.last_message_at || b.created_at || 0).getTime() -
-            new Date(a.last_message_at || a.created_at || 0).getTime(),
-        )
-        .slice(0, 3),
-    [conversations],
-  );
-  const handleMiniAiSend = useCallback(
-    (text = miniAiInput) => {
-      const prompt = text.trim();
-      if ((!prompt && !miniAiVisionImage) || aiIsThinking) return;
-      setMiniAiInput("");
-      sendMessage(prompt, {
-        image: miniAiVisionImage,
-        navigateTo: (route, params) => navigation.navigate(route, params),
-        addProductToCart: async (product, quantity) => {
-          await addToCart(product, quantity);
-        },
-      });
-      setMiniAiVisionImage(null);
-    },
-    [
-      addToCart,
-      aiIsThinking,
-      miniAiInput,
-      miniAiVisionImage,
-      navigation,
-      sendMessage,
-    ],
-  );
-  const pickMiniAiVisionImage = useCallback(async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsEditing: true,
-      quality: 0.8,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
-    const asset = result.assets[0];
-    const compressed = await compressProductImage(
-      asset.uri,
-      Platform.OS === "web" ? asset.file || null : null,
-    );
-    if (Platform.OS === "web" && compressed.pickedFile) {
-      const bytes = new Uint8Array(await compressed.pickedFile.arrayBuffer());
-      let binary = "";
-      for (let index = 0; index < bytes.length; index += 1) {
-        binary += String.fromCharCode(bytes[index]);
-      }
-      setMiniAiVisionImage(`data:image/jpeg;base64,${btoa(binary)}`);
-      return;
+  const [activeFilter, setActiveFilter] = useState("All");
+  const [services, setServices] = useState([]);
+  const [serviceStatus, setServiceStatus] = useState("loading");
+  const serviceRequest = useRef(0);
+  const loadServices = useCallback(async () => {
+    const request = ++serviceRequest.current;
+    setServiceStatus("loading");
+    try {
+      const rows = await listings({ limit: 32 });
+      if (request !== serviceRequest.current) return;
+      setServices(rows);
+      setServiceStatus("ready");
+    } catch (error) {
+      if (request !== serviceRequest.current) return;
+      setServiceStatus("error");
+      // Product discovery stays available during the service rollout.
+      if (__DEV__) console.warn("Service feed unavailable", error.message);
     }
-    const base64 = await FileSystem.readAsStringAsync(compressed.uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-    setMiniAiVisionImage(`data:image/jpeg;base64,${base64}`);
   }, []);
-  const [activeFilter, setActiveFilter] = useState("For You");
+  useFocusEffect(useCallback(() => { loadServices(); }, [loadServices]));
   const [refreshing, setRefreshing] = useState(false);
   const [topCategories, setTopCategories] = useState([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
@@ -322,83 +286,32 @@ export const HomeScreen = ({ navigation }) => {
   // nothing); a non-empty array renders the row.
   const [flashSales, setFlashSales] = useState(null);
   const [homeAds, setHomeAds] = useState([]);
-  const [visibleVideoId, setVisibleVideoId] = useState(null);
-  const [loadedImageIds, setLoadedImageIds] = useState(() => new Set());
-  const feedItemsRef = useRef([]);
-  const viewabilityConfig = useRef({
-    itemVisiblePercentThreshold: 1,
-    minimumViewTime: 0,
-  }).current;
-  const onViewableItemsChanged = useRef(({ viewableItems }) => {
-    const visibleVideo = viewableItems.find(
-      (entry) => entry?.isViewable && entry.item?.__type === "product_video",
-    );
-    setVisibleVideoId(visibleVideo ? String(visibleVideo.item.id) : null);
-    const imageIds = new Set();
-    viewableItems.forEach((entry) => {
-      if (!entry?.isViewable) return;
-      const productId = getFeedProductId(entry.item);
-      if (productId != null) imageIds.add(String(productId));
-
-      const nextProductId = getFeedProductId(
-        feedItemsRef.current[entry.index + 1],
-      );
-      if (nextProductId != null) imageIds.add(String(nextProductId));
-    });
-    if (imageIds.size > 0) {
-      setLoadedImageIds((previous) => {
-        const next = new Set(previous);
-        imageIds.forEach((id) => next.add(id));
-        return next.size === previous.size ? previous : next;
-      });
-    }
-  }).current;
+  const [visibility] = useState(createFeedVisibility);
+  useEffect(() => {
+    if (!isFocused || !feedActive) return;
+    const update = (state) =>
+      visibility.allowPlayback(!state || state === "active");
+    update(AppState.currentState);
+    const subscription = AppState.addEventListener("change", update);
+    return () => {
+      subscription.remove();
+      visibility.allowPlayback(false);
+    };
+  }, [visibility, isFocused, feedActive]);
   // Local mirror of the device-wide hidden-sellers list. Hydrated from
   // AsyncStorage on mount / focus so we don't show previously-hidden sellers
   // again on app launch (e.g. sellers the user hid from the feed in a prior
   // session before the menu action was removed).
   const [hiddenSellers, setHiddenSellers] = useState([]);
 
-  // ── Auto-hiding header (direction-aware) ─────────────────────────────────
-  // Same convention as the tab bar auto-hide util: finger swipe UP (reading
-  // further down the feed) hides the header; swipe DOWN or being near the top
-  // reveals it again. While hidden, the feed scrolls edge-to-edge — including
-  // under the status bar.
   const insets = useSafeAreaInsets();
-  // 1 = shown, 0 = hidden. The value is animated IMPERATIVELY from the scroll
-  // handler (same pattern as the bottom tab bar in App.js) so the motion
-  // starts in the same tick as the gesture instead of waiting for a React
-  // re-render round-trip — that round-trip is what made it feel laggy.
-  const headerAnim = useRef(new Animated.Value(1)).current;
-  const headerHiddenRef = useRef(false);
-  // Mirrors headerHiddenRef for pointerEvents only — never gates animation.
-  const [headerHidden, setHeaderHidden] = useState(false);
-  // Measured from the rendered header via onLayout (falls back to an estimate
-  // for the first frame). Drives both the slide distance and the list's top
-  // content inset.
   const [headerHeight, setHeaderHeight] = useState(insets.top + 76);
-  const lastScrollYRef = useRef(0);
-
-  const animateHeader = useCallback(
-    (hide) => {
-      if (headerHiddenRef.current === hide) return;
-      headerHiddenRef.current = hide;
-      setHeaderHidden(hide);
-      Animated.timing(headerAnim, {
-        toValue: hide ? 0 : 1,
-        duration: 150, // snappier than the tab bar's 220ms
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true, // translateY only
-      }).start();
-    },
-    [headerAnim],
+  const { feedScroll, classicScroll, headerStyle, showHeader } = useHomeScroll(
+    headerHeight,
+    isFocused && !isDesktop,
+    feedActive,
+    classicActive,
   );
-
-  const showHeader = useCallback(() => animateHeader(false), [animateHeader]);
-
-  useEffect(() => {
-    if (isDesktop) showHeader();
-  }, [isDesktop, showHeader]);
 
   // ── Top categories: the 5 categories with the most active products ────────
   // Personalization note: when the signed-in user has enough event signal
@@ -649,55 +562,12 @@ export const HomeScreen = ({ navigation }) => {
     });
   }, []);
 
-  const mixProductVideoItems = useCallback((items) => {
-    const productsWithVideos = (items || [])
-      .map((product, productIndex) => ({
-        product,
-        productIndex,
-        video: Boolean(product?.video_url || product?.video_hls_url),
-      }))
-      .filter((entry) => entry.video);
-    const videoPosts = productsWithVideos
-      .map(({ product, productIndex }) => ({
-        __type: "product_video",
-        id: `${product.id}-video`,
-        product,
-        productIndex,
-        video_url: product.video_url || product.video_hls_url,
-      }))
-      .sort(() => Math.random() - 0.5);
-    const postsBySlot = new Map();
-    const slotCount = (items || []).length + 1;
-
-    videoPosts.forEach((post) => {
-      const validSlots = Array.from({ length: slotCount }, (_, slot) => slot)
-        .filter(
-          (slot) =>
-            slot !== post.productIndex && slot !== post.productIndex + 1,
-        )
-        .filter((slot) => !postsBySlot.has(slot));
-      const fallbackSlots = Array.from(
-        { length: slotCount },
-        (_, slot) => slot,
-      ).filter((slot) => !postsBySlot.has(slot));
-      const slots = validSlots.length > 0 ? validSlots : fallbackSlots;
-      if (slots.length === 0) return;
-      const slot = slots[Math.floor(Math.random() * slots.length)];
-      postsBySlot.set(slot, post);
-    });
-
-    const mixed = [];
-    (items || []).forEach((product, index) => {
-      if (postsBySlot.has(index)) mixed.push(postsBySlot.get(index));
-      mixed.push(product);
-    });
-    if (postsBySlot.has((items || []).length)) {
-      mixed.push(postsBySlot.get((items || []).length));
-    }
-    return mixed;
-  }, []);
-
+  const serviceRows = useMemo(
+    () => homeServiceRows(filterHiddenSellers(services), followedSellers, activeFilter === "Following"),
+    [filterHiddenSellers, services, followedSellers, activeFilter],
+  );
   const feedItems = useMemo(() => {
+    if (activeFilter === "Services") return serviceRows;
     let base;
     switch (activeFilter) {
       case "Following": {
@@ -728,7 +598,7 @@ export const HomeScreen = ({ navigation }) => {
         base = products;
     }
     const visibleProducts = dedupeFeedItems(filterHiddenSellers(base));
-    const feedProductsWithVideos = mixProductVideoItems(visibleProducts);
+    const feedProductsWithVideos = mixProductVideos(visibleProducts);
     const withAds = injectAdsIntoProducts({
       products: feedProductsWithVideos,
       ads: homeAds,
@@ -737,18 +607,19 @@ export const HomeScreen = ({ navigation }) => {
       maxInterval: 9,
       maxAds: homeAds.length,
     });
-    return injectFlashSaleRow(withAds);
+    const feed = injectFlashSaleRow(withAds);
+    if (activeFilter !== "All" && activeFilter !== "Following") return feed;
+    return mixServices(feed, serviceRows);
   }, [
     activeFilter,
     products,
     followedSellers,
+    serviceRows,
     injectFlashSaleRow,
     filterHiddenSellers,
     dedupeFeedItems,
-    mixProductVideoItems,
     homeAds,
   ]);
-  feedItemsRef.current = feedItems;
 
   const handlePagerLayout = useCallback((event) => {
     const nextWidth = event.nativeEvent.layout.width;
@@ -760,6 +631,7 @@ export const HomeScreen = ({ navigation }) => {
   useEffect(() => {
     if (!pagerWidth || !pagerRef.current) return;
     const initialPane = homeStyle === "classic" ? 1 : 0;
+    setPane(initialPane);
     pagerRef.current.scrollTo({ x: initialPane * pagerWidth, animated: false });
     pagerOffsetRef.current = initialPane * pagerWidth;
   }, [homeStyle, pagerWidth]);
@@ -768,63 +640,31 @@ export const HomeScreen = ({ navigation }) => {
     setRefreshing(true);
     showHeader();
     try {
-      await Promise.all([refresh({ silent: true }), loadTopCategories()]);
+      await Promise.all([refresh({ silent: true }), loadTopCategories(), loadServices()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refresh, loadTopCategories, showHeader]);
+  }, [refresh, loadTopCategories, loadServices, showHeader]);
 
-  const handleScroll = useCallback(
-    (e) => {
-      // Direction-aware tab bar auto-hide (hide on upward swipe, show on
-      // downward swipe / near top).
-      updateTabBarOnScroll(e.nativeEvent.contentOffset.y);
-      const y = e.nativeEvent.contentOffset.y;
-      if (!isDesktop) {
-        // Direction-aware header auto-hide (same convention as the tab bar:
-        // swipe up → hide, swipe down or near top → show).
-        const delta = y - lastScrollYRef.current;
-        lastScrollYRef.current = y;
-        if (y <= 60) {
-          animateHeader(false);
-        } else if (delta > 8) {
-          animateHeader(true);
-        } else if (delta < -8) {
-          animateHeader(false);
-        }
-      }
-      const { contentSize, layoutMeasurement, contentOffset } = e.nativeEvent;
-      const distanceFromBottom =
-        contentSize.height - layoutMeasurement.height - contentOffset.y;
-      const prefetchDistance =
-        Platform.OS === "web"
-          ? 400
-          : layoutMeasurement.height * NATIVE_FEED_PREFETCH_VIEWPORTS;
-      if (distanceFromBottom < prefetchDistance && hasMore && !loadingMore) {
-        loadMore();
-      }
-    },
-    [hasMore, loadingMore, loadMore, animateHeader, isDesktop],
-  );
-
-  const handleStorefrontScroll = useCallback(
-    (e) => {
-      const y = e.nativeEvent.contentOffset.y;
-      updateTabBarOnScroll(y);
-      if (!isDesktop) {
-        const delta = y - lastScrollYRef.current;
-        lastScrollYRef.current = y;
-        if (y <= 60) {
-          animateHeader(false);
-        } else if (delta > 8) {
-          animateHeader(true);
-        } else if (delta < -8) {
-          animateHeader(false);
-        }
-      }
-    },
-    [animateHeader, isDesktop],
-  );
+  const handleEndReached = useCallback(() => {
+    if (
+      feedActive &&
+      hasMore &&
+      !loadingMore &&
+      !refreshing &&
+      feedItems.length
+    )
+      loadMore();
+  }, [
+    feedActive,
+    hasMore,
+    loadingMore,
+    refreshing,
+    loadMore,
+    feedItems.length,
+  ]);
+  const lockHorizontal = useCallback(() => lockPager(true), [lockPager]);
+  const unlockHorizontal = useCallback(() => lockPager(false), [lockPager]);
 
   // Renders one row in the FlatList. Regular products go through the standard
   // FeedProductCard. The injected flash-sale row (synthesized by
@@ -833,18 +673,17 @@ export const HomeScreen = ({ navigation }) => {
   // already shows its own countdown via the `flashSale` prop, so we don't
   // stack another timer on top of it.
   const renderFeedItem = useCallback(
-    ({ item }) => (
+    ({ item, index }) => (
       <HomeFeedItem
         item={item}
-        isVideoActive={visibleVideoId === String(item?.id)}
-        isPlaybackAllowed={isFocused}
-        loadImages={loadedImageIds.has(String(getFeedProductId(item) ?? ""))}
+        index={index}
+        visibility={visibility}
         navigation={navigation}
         styles={styles}
         lockPager={lockPager}
       />
     ),
-    [isFocused, loadedImageIds, navigation, styles, visibleVideoId],
+    [visibility, navigation, styles, lockPager],
   );
 
   // Skeleton rows for the initial load — same wrapper as renderFeedItem so
@@ -907,9 +746,15 @@ export const HomeScreen = ({ navigation }) => {
             nestedScrollEnabled
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.filterRow}
-            onTouchStart={Platform.OS === "web" ? () => lockPager(true) : undefined}
-            onTouchEnd={Platform.OS === "web" ? () => lockPager(false) : undefined}
-            onTouchCancel={Platform.OS === "web" ? () => lockPager(false) : undefined}
+            onTouchStart={
+              Platform.OS === "web" ? () => lockPager(true) : undefined
+            }
+            onTouchEnd={
+              Platform.OS === "web" ? () => lockPager(false) : undefined
+            }
+            onTouchCancel={
+              Platform.OS === "web" ? () => lockPager(false) : undefined
+            }
           >
             {FILTERS.map((filter) => {
               const isActive = filter === activeFilter;
@@ -917,9 +762,9 @@ export const HomeScreen = ({ navigation }) => {
                 <Pressable
                   key={filter}
                   onPress={() => {
+                    if (filter === "Nearby") return navigation.navigate("Nearby");
                     setActiveFilter(filter);
                     // Content resets on filter switch — keep bars visible.
-                    showTabBar();
                     showHeader();
                   }}
                   style={[
@@ -941,6 +786,16 @@ export const HomeScreen = ({ navigation }) => {
           </HomeHorizontalScrollView>
         </View>
 
+        {activeFilter === "Services" ? (
+          <View style={styles.catHeaderRow}>
+            <Text style={styles.catSectionTitle}>Services</Text>
+            <Pressable accessibilityRole="button" style={styles.seeMoreBtn}
+              onPress={() => navigation.navigate("Services")} hitSlop={8}>
+              <Ionicons name="search" size={16} color={c.primary} />
+              <Text style={styles.seeMoreText}>Find a service</Text>
+            </Pressable>
+          </View>
+        ) : <>
         {/* ── Flash Sale strip (inline-injected into the FlatList data, NOT here).
           Kept out of `listHeader` so it appears only after the user has
           scrolled past 10 feed products, matching the "show after 10" rule.
@@ -1064,6 +919,7 @@ export const HomeScreen = ({ navigation }) => {
             </ScrollView>
           </NativeViewGestureHandler>
         ) : null}
+        </>}
       </View>
     ),
     [
@@ -1073,25 +929,38 @@ export const HomeScreen = ({ navigation }) => {
       lockPager,
       navigation,
       showHeader,
-      showTabBar,
       styles,
       topCategories,
     ],
   );
 
-  const showFeedPlaceholders = loading && products.length === 0;
+  const servicesOnly = activeFilter === "Services";
+  const showFeedPlaceholders = servicesOnly
+    ? serviceStatus === "loading" && !feedItems.length
+    : loading && !products.length && !feedItems.length;
   const feedKeyExtractor = useCallback(
     (item) => (showFeedPlaceholders ? String(item) : String(item?.id ?? item)),
     [showFeedPlaceholders],
   );
+  // Keep the footer height stable during requests. Changing content length
+  // can re-trigger onEndReached even when a page failed to load.
   const listFooter = useMemo(
     () =>
-      hasMore && !showFeedPlaceholders ? (
-        <View style={[styles.cardWrap, { width: "100%" }]}>
-          <FeedCardPlaceholder />
+      servicesOnly && !showFeedPlaceholders ? (
+        <View style={styles.emptyState}>
+          {(serviceStatus === "error" || !feedItems.length) && (
+            <Text style={styles.emptyTitle}>{serviceStatus === "error" ? "Couldn’t refresh services" : "No services available yet"}</Text>
+          )}
+          <Pressable style={styles.emptyAction} onPress={serviceStatus === "error" ? loadServices : () => navigation.navigate("Services")}>
+            <Text style={styles.emptyActionText}>{serviceStatus === "error" ? "Try again" : "Browse all services"}</Text>
+          </Pressable>
+        </View>
+      ) : hasMore && !showFeedPlaceholders && feedItems.length > 0 ? (
+        <View style={{ height: 56, justifyContent: "center" }}>
+          {loadingMore && <ActivityIndicator color={c.primary} />}
         </View>
       ) : null,
-    [hasMore, showFeedPlaceholders, styles],
+    [loadingMore, hasMore, showFeedPlaceholders, feedItems.length, c.primary, servicesOnly, serviceStatus, loadServices, navigation, styles],
   );
   const listContentStyle = useMemo(
     () => [styles.listContent, { paddingTop: headerHeight + 8 }],
@@ -1111,7 +980,6 @@ export const HomeScreen = ({ navigation }) => {
     () => ({ minIndexForVisible: 0 }),
     [],
   );
-  const showHomeSideBySide = isDesktop && width >= 1680;
   const feedHomePane = (
     <View
       style={[
@@ -1119,33 +987,42 @@ export const HomeScreen = ({ navigation }) => {
         showHomeSideBySide ? styles.wideHomePane : { width: pagerWidth },
       ]}
     >
-      <FlatList
-        key={showFeedPlaceholders ? "home-feed-loading" : "home-feed"}
-        style={styles.homeList}
-        data={showFeedPlaceholders ? FEED_PLACEHOLDER_ITEMS : feedItems}
-        keyExtractor={feedKeyExtractor}
-        renderItem={
-          showFeedPlaceholders ? renderPlaceholderItem : renderFeedItem
-        }
-        onViewableItemsChanged={onViewableItemsChanged}
-        viewabilityConfig={viewabilityConfig}
-        ListHeaderComponent={listHeader}
-        ListFooterComponent={listFooter}
-        ListEmptyComponent={!showFeedPlaceholders ? renderEmpty : null}
-        onScroll={handleScroll}
-        scrollEventThrottle={16}
-        decelerationRate="normal"
-        maintainVisibleContentPosition={maintainVisibleContentPosition}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={listContentStyle}
-        refreshControl={listRefreshControl}
-        initialNumToRender={4}
-        maxToRenderPerBatch={4}
-        updateCellsBatchingPeriod={Platform.OS === "web" ? 16 : 50}
-        windowSize={Platform.OS === "web" ? 5 : 9}
-        disableVirtualization={false}
-        removeClippedSubviews={Platform.OS === "android"}
-      />
+      {(bothMounted || feedActive) && (
+        <Animated.FlatList
+          key={showFeedPlaceholders ? "home-feed-loading" : "home-feed"}
+          style={styles.homeList}
+          data={showFeedPlaceholders ? FEED_PLACEHOLDER_ITEMS : feedItems}
+          keyExtractor={feedKeyExtractor}
+          renderItem={
+            showFeedPlaceholders ? renderPlaceholderItem : renderFeedItem
+          }
+          viewabilityConfigCallbackPairs={visibility.pairs}
+          onEndReached={
+            servicesOnly || showFeedPlaceholders || !feedActive ? undefined : handleEndReached
+          }
+          onEndReachedThreshold={1.5}
+          ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
+          ListEmptyComponent={!servicesOnly && !showFeedPlaceholders ? renderEmpty : null}
+          onScroll={feedScroll}
+          onScrollBeginDrag={visibility.beginScroll}
+          onScrollEndDrag={visibility.endScroll}
+          onMomentumScrollBegin={visibility.beginScroll}
+          onMomentumScrollEnd={visibility.endScroll}
+          scrollEventThrottle={16}
+          decelerationRate="normal"
+          maintainVisibleContentPosition={maintainVisibleContentPosition}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={listContentStyle}
+          refreshControl={listRefreshControl}
+          initialNumToRender={3}
+          maxToRenderPerBatch={3}
+          updateCellsBatchingPeriod={Platform.OS === "web" ? 16 : 32}
+          windowSize={Platform.OS === "web" ? 5 : 7}
+          disableVirtualization={false}
+          removeClippedSubviews={Platform.OS === "android"}
+        />
+      )}
     </View>
   );
   const storefrontHomePane = (
@@ -1155,41 +1032,26 @@ export const HomeScreen = ({ navigation }) => {
         showHomeSideBySide ? styles.wideHomePane : { width: pagerWidth },
       ]}
     >
-      <StorefrontHomeScreen
-        navigation={navigation}
-        width={showHomeSideBySide ? Math.floor(width / 2) : pagerWidth}
-        topInset={headerHeight + 8}
-        onScroll={handleStorefrontScroll}
-        onHorizontalTouchStart={() => lockPager(true)}
-        onHorizontalTouchEnd={() => lockPager(false)}
-      />
+      {(bothMounted || classicActive) && (
+        <StorefrontHomeScreen
+          navigation={navigation}
+          width={showHomeSideBySide ? Math.floor(width / 2) : pagerWidth}
+          topInset={headerHeight + 8}
+          onScroll={classicScroll}
+          onHorizontalTouchStart={lockHorizontal}
+          onHorizontalTouchEnd={unlockHorizontal}
+        />
+      )}
     </View>
   );
 
   return (
-    // NOTE: no LazyScrollContext here — LazyImage's measureLayout-based lazy
-    // hydration only works inside a plain ScrollView (Home). Inside a
-    // virtualized FlatList the measurement is invalid, so cards render their
-    // images eagerly instead.
     <View style={styles.container}>
       {/* Auto-hide header: overlays the feed (not in flow) and slides up out
           of view on upward swipe. While hidden, cards scroll edge-to-edge,
           including under the status bar. */}
       <Animated.View
-        pointerEvents={headerHidden ? "none" : "auto"}
-        style={[
-          styles.headerOverlay,
-          {
-            transform: [
-              {
-                translateY: headerAnim.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [-headerHeight, 0],
-                }),
-              },
-            ],
-          },
-        ]}
+        style={[styles.headerOverlay, headerStyle]}
         onLayout={(e) => {
           const h = e.nativeEvent.layout.height;
           if (h > 0 && Math.abs(h - headerHeight) > 1) setHeaderHeight(h);
@@ -1234,7 +1096,8 @@ export const HomeScreen = ({ navigation }) => {
             scrollEnabled={pagerScrollEnabled}
             onScroll={handlePagerScroll}
             onLayout={handlePagerLayout}
-            scrollEventThrottle={1}
+            onScrollBeginDrag={preparePanes}
+            scrollEventThrottle={16}
             showsHorizontalScrollIndicator={false}
             nestedScrollEnabled
             style={styles.homePager}
@@ -1245,374 +1108,454 @@ export const HomeScreen = ({ navigation }) => {
         )}
         {isDesktop ? (
           <View style={[styles.desktopRail, { paddingTop: headerHeight + 8 }]}>
-            <View style={styles.messagesPanel}>
-              <View style={styles.railHeading}>
-                <View style={styles.railIcon}>
-                  <Ionicons name="chatbubbles" size={17} color={c.primary} />
-                </View>
-                <Text style={styles.railTitle}>Messages</Text>
-                <Pressable
-                  onPress={() =>
-                    navigation.navigate("Chats", {
-                      initialConversationId: recentConversations[0]?.id,
-                    })
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel="View all messages"
-                  style={styles.railSeeAll}
-                >
-                  <Text style={styles.railSeeAllText}>See all</Text>
-                  <Ionicons name="arrow-forward" size={13} color={c.primary} />
-                </Pressable>
-              </View>
-              <ScrollView
-                style={styles.messagesList}
-                contentContainerStyle={styles.messagesListContent}
-                nestedScrollEnabled
-                showsVerticalScrollIndicator={false}
-              >
-                {recentConversations.length ? (
-                  recentConversations.map((conversation) => {
-                    const seller = conversation.seller;
-                    const name = seller?.name || "Seller";
-                    return (
-                      <Pressable
-                        key={conversation.id}
-                        style={styles.messagePreview}
-                        onPress={() =>
-                          navigation.navigate("Chats", {
-                            initialConversationId: conversation.id,
-                          })
-                        }
-                      >
-                        <View style={styles.messageAvatar}>
-                          {seller?.avatar ? (
-                            <Image
-                              source={{ uri: seller.avatar }}
-                              style={styles.messageAvatarImage}
-                            />
-                          ) : (
-                            <Ionicons
-                              name="storefront-outline"
-                              size={17}
-                              color={c.primary}
-                            />
-                          )}
-                        </View>
-                        <View style={styles.messageCopy}>
-                          <Text style={styles.messageName} numberOfLines={1}>
-                            {name}
-                          </Text>
-                          <Text style={styles.messageText} numberOfLines={1}>
-                            {conversation.last_message ||
-                              "Start a conversation"}
-                          </Text>
-                        </View>
-                        {(unreadCounts[conversation.id] ?? 0) > 0 ? (
-                          <View style={styles.unreadDot} />
-                        ) : null}
-                      </Pressable>
-                    );
-                  })
-                ) : (
-                  <Text style={styles.emptyMessages}>
-                    Your recent conversations will appear here.
-                  </Text>
-                )}
-              </ScrollView>
-            </View>
-
-            <View style={styles.aiPanel}>
-              <View style={styles.aiHeader}>
-                <LinearGradient
-                  colors={[c.gradientStart, c.accent]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.aiOrb}
-                >
-                  <Ionicons name="sparkles" size={16} color="#fff" />
-                </LinearGradient>
-                <View style={styles.aiHeaderCopy}>
-                  <Text style={styles.aiTitle}>Tag AI</Text>
-                  <View style={styles.aiStatusRow}>
-                    <View style={styles.aiOnlineDot} />
-                    <Text style={styles.aiStatus}>Ready to help</Text>
-                  </View>
-                </View>
-                <Pressable
-                  onPress={() => navigation.navigate("TagAI")}
-                  accessibilityRole="button"
-                  accessibilityLabel="Open full Tag AI chat"
-                  hitSlop={8}
-                >
-                  <Ionicons name="expand-outline" size={17} color={c.muted} />
-                </Pressable>
-              </View>
-              <ScrollView
-                style={styles.aiConversation}
-                contentContainerStyle={styles.aiConversationContent}
-                nestedScrollEnabled
-                showsVerticalScrollIndicator={false}
-              >
-                {aiMessages.length ? (
-                  aiMessages.map((message) => (
-                    <View key={message.id}>
-                      {message.role === "assistant" &&
-                      Array.isArray(message.tools) &&
-                      message.tools.length ? (
-                        <View style={styles.aiToolRow}>
-                          {message.tools.map((tool, index) => (
-                            <View
-                              key={`${tool.name}-${index}`}
-                              style={styles.aiToolChip}
-                            >
-                              <Ionicons
-                                name={
-                                  tool.status === "error"
-                                    ? "alert-circle"
-                                    : "checkmark-circle"
-                                }
-                                size={11}
-                                color={
-                                  tool.status === "error"
-                                    ? c.badgeDanger
-                                    : c.primary
-                                }
-                              />
-                              <Text numberOfLines={1} style={styles.aiToolText}>
-                                {tool.label || tool.name}
-                              </Text>
-                            </View>
-                          ))}
-                        </View>
-                      ) : null}
-                      <View
-                        style={[
-                          styles.aiMessageBubble,
-                          message.role === "user"
-                            ? styles.aiUserBubble
-                            : styles.aiReplyBubble,
-                        ]}
-                      >
-                        {message.image ? (
-                          <Image
-                            source={{ uri: message.image }}
-                            style={styles.aiAttachedImage}
-                            resizeMode="cover"
-                          />
-                        ) : null}
-                        {message.text ? (
-                          <Text
-                            numberOfLines={4}
-                            style={[
-                              styles.aiMessageText,
-                              message.role === "user" && styles.aiUserText,
-                            ]}
-                          >
-                            {message.text}
-                          </Text>
-                        ) : null}
-                      </View>
-                      {message.role === "assistant" &&
-                      Array.isArray(message.products) ? (
-                        <TagAIProductCardRow products={message.products} />
-                      ) : null}
-                    </View>
-                  ))
-                ) : (
-                  <View style={[styles.aiMessageBubble, styles.aiReplyBubble]}>
-                    <Text style={styles.aiMessageText}>
-                      Hi! I can help you find products, compare options, or spot
-                      a great deal.
-                    </Text>
-                  </View>
-                )}
-                {aiIsThinking ? (
-                  <View style={[styles.aiMessageBubble, styles.aiReplyBubble]}>
-                    <Text style={styles.aiThinking}>Finding an answer…</Text>
-                  </View>
-                ) : null}
-              </ScrollView>
-              {!aiMessages.length ? (
-                <View style={styles.aiPromptRow}>
-                  {["Find today's deals", "Shop headphones"].map((prompt) => (
-                    <Pressable
-                      key={prompt}
-                      style={styles.aiPromptChip}
-                      onPress={() => handleMiniAiSend(prompt)}
-                      disabled={aiIsThinking}
-                    >
-                      <Text style={styles.aiPromptText}>{prompt}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-              <View style={styles.aiComposer}>
-                {miniAiVisionImage ? (
-                  <View style={styles.aiImagePreview}>
-                    <Image
-                      source={{ uri: miniAiVisionImage }}
-                      style={styles.aiImagePreviewImage}
-                    />
-                    <Pressable
-                      onPress={() => setMiniAiVisionImage(null)}
-                      style={styles.aiImageRemove}
-                      accessibilityRole="button"
-                      accessibilityLabel="Remove attached image"
-                      hitSlop={6}
-                    >
-                      <Ionicons name="close" size={11} color="#fff" />
-                    </Pressable>
-                  </View>
-                ) : null}
-                <Pressable
-                  onPress={pickMiniAiVisionImage}
-                  disabled={aiIsThinking}
-                  style={styles.aiAttachButton}
-                  accessibilityRole="button"
-                  accessibilityLabel="Attach image to Tag AI message"
-                >
-                  <Ionicons name="image-outline" size={17} color={c.primary} />
-                </Pressable>
-                <TextInput
-                  value={miniAiInput}
-                  onChangeText={setMiniAiInput}
-                  onSubmitEditing={() => handleMiniAiSend()}
-                  placeholder="Message Tag AI…"
-                  placeholderTextColor={c.muted}
-                  returnKeyType="send"
-                  editable={!aiIsThinking}
-                  style={styles.aiInput}
-                  accessibilityLabel="Message Tag AI"
-                />
-                <Pressable
-                  style={[
-                    styles.aiSendButton,
-                    ((!miniAiInput.trim() && !miniAiVisionImage) ||
-                      aiIsThinking) &&
-                      styles.aiSendDisabled,
-                  ]}
-                  onPress={() => handleMiniAiSend()}
-                  disabled={
-                    (!miniAiInput.trim() && !miniAiVisionImage) || aiIsThinking
-                  }
-                  accessibilityRole="button"
-                  accessibilityLabel="Send message to Tag AI"
-                >
-                  <Ionicons name="arrow-up" size={16} color="#fff" />
-                </Pressable>
-              </View>
-            </View>
+            <HomeMessages navigation={navigation} styles={styles} c={c} />
+            <HomeAssistant navigation={navigation} styles={styles} c={c} />
           </View>
         ) : null}
         {showCartRail ? (
-          <View style={[styles.cartRail, { paddingTop: headerHeight + 8 }]}>
-            <View style={styles.cartPanel}>
-              <View style={styles.railHeading}>
-                <View style={styles.railIcon}>
-                  <Ionicons name="cart-outline" size={17} color={c.primary} />
-                </View>
-                <Text style={styles.railTitle}>Your cart</Text>
-                <Text style={styles.cartCount}>{itemCount}</Text>
-              </View>
-              {cartItems.length ? (
-                <ScrollView
-                  style={styles.cartList}
-                  contentContainerStyle={styles.cartListContent}
-                  nestedScrollEnabled
-                  showsVerticalScrollIndicator={false}
-                >
-                  {cartItems.slice(0, 6).map((item) => {
-                    const { product, quantity, price } = item;
-                    const unitPrice =
-                      price ??
-                      (product.discount > 0
-                        ? product.price * (1 - product.discount / 100)
-                        : product.price);
-                    const imageUri =
-                      product.thumbnail || product.thumbnails?.[0];
-
-                    return (
-                      <Pressable
-                        key={item.id}
-                        style={styles.cartItem}
-                        onPress={() =>
-                          navigation.navigate("ProductDetail", { product })
-                        }
-                      >
-                        {imageUri ? (
-                          <Image
-                            source={{ uri: imageUri }}
-                            style={styles.cartItemImage}
-                            resizeMode="cover"
-                          />
-                        ) : (
-                          <View style={styles.cartItemImageFallback}>
-                            <Ionicons
-                              name="image-outline"
-                              size={17}
-                              color={c.muted}
-                            />
-                          </View>
-                        )}
-                        <View style={styles.cartItemCopy}>
-                          <Text style={styles.cartItemTitle} numberOfLines={2}>
-                            {product.title}
-                          </Text>
-                          <Text style={styles.cartItemMeta}>
-                            Qty {quantity}
-                          </Text>
-                        </View>
-                        <Text style={styles.cartItemPrice}>
-                          GH₵{Number(unitPrice || 0).toLocaleString()}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                  {cartItems.length > 6 ? (
-                    <Text style={styles.cartMore}>
-                      +{cartItems.length - 6} more items
-                    </Text>
-                  ) : null}
-                </ScrollView>
-              ) : (
-                <View style={styles.emptyCart}>
-                  <Ionicons
-                    name="bag-handle-outline"
-                    size={28}
-                    color={c.muted}
-                  />
-                  <Text style={styles.emptyCartText}>Your cart is empty</Text>
-                </View>
-              )}
-              <View style={styles.cartFooter}>
-                <View style={styles.cartSubtotalRow}>
-                  <Text style={styles.cartSubtotalLabel}>Subtotal</Text>
-                  <Text style={styles.cartSubtotal}>
-                    GH₵{Number(cartTotal || 0).toLocaleString()}
-                  </Text>
-                </View>
-                <Pressable
-                  style={styles.cartButton}
-                  onPress={() => navigation.navigate("Cart")}
-                  accessibilityRole="button"
-                  accessibilityLabel={`View cart with ${itemCount} items`}
-                >
-                  <Text style={styles.cartButtonText}>View cart</Text>
-                  <Ionicons
-                    name="arrow-forward"
-                    size={14}
-                    color={c.onPrimary}
-                  />
-                </Pressable>
-              </View>
-            </View>
-          </View>
+          <HomeCart
+            navigation={navigation}
+            styles={styles}
+            c={c}
+            headerHeight={headerHeight}
+          />
         ) : null}
       </View>
     </View>
   );
 };
+
+const HomeMessages = memo(function HomeMessages({ navigation, styles, c }) {
+  const { conversations, unreadCounts } = useChat();
+  const recentConversations = useMemo(
+    () =>
+      [...(conversations || [])]
+        .sort(
+          (a, b) =>
+            new Date(b.last_message_at || b.created_at || 0).getTime() -
+            new Date(a.last_message_at || a.created_at || 0).getTime(),
+        )
+        .slice(0, 3),
+    [conversations],
+  );
+  return (
+    <View style={styles.messagesPanel}>
+      <View style={styles.railHeading}>
+        <View style={styles.railIcon}>
+          <Ionicons name="chatbubbles" size={17} color={c.primary} />
+        </View>
+        <Text style={styles.railTitle}>Messages</Text>
+        <Pressable
+          onPress={() =>
+            navigation.navigate("Chats", {
+              initialConversationId: recentConversations[0]?.id,
+            })
+          }
+          accessibilityRole="button"
+          accessibilityLabel="View all messages"
+          style={styles.railSeeAll}
+        >
+          <Text style={styles.railSeeAllText}>See all</Text>
+          <Ionicons name="arrow-forward" size={13} color={c.primary} />
+        </Pressable>
+      </View>
+      <ScrollView
+        style={styles.messagesList}
+        contentContainerStyle={styles.messagesListContent}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}
+      >
+        {recentConversations.length ? (
+          recentConversations.map((conversation) => {
+            const seller = conversation.seller;
+            const name = seller?.name || "Seller";
+            return (
+              <Pressable
+                key={conversation.id}
+                style={styles.messagePreview}
+                onPress={() =>
+                  navigation.navigate("Chats", {
+                    initialConversationId: conversation.id,
+                  })
+                }
+              >
+                <View style={styles.messageAvatar}>
+                  {seller?.avatar ? (
+                    <Image
+                      source={{ uri: seller.avatar }}
+                      style={styles.messageAvatarImage}
+                    />
+                  ) : (
+                    <Ionicons
+                      name="storefront-outline"
+                      size={17}
+                      color={c.primary}
+                    />
+                  )}
+                </View>
+                <View style={styles.messageCopy}>
+                  <Text style={styles.messageName} numberOfLines={1}>
+                    {name}
+                  </Text>
+                  <Text style={styles.messageText} numberOfLines={1}>
+                    {conversation.last_message || "Start a conversation"}
+                  </Text>
+                </View>
+                {(unreadCounts[conversation.id] ?? 0) > 0 ? (
+                  <View style={styles.unreadDot} />
+                ) : null}
+              </Pressable>
+            );
+          })
+        ) : (
+          <Text style={styles.emptyMessages}>
+            Your recent conversations will appear here.
+          </Text>
+        )}
+      </ScrollView>
+    </View>
+  );
+});
+
+const HomeAssistant = memo(function HomeAssistant({ navigation, styles, c }) {
+  const addToCart = useAddToCart();
+  const {
+    messages: aiMessages,
+    isThinking: aiIsThinking,
+    sendMessage,
+  } = useTagAIAssistant();
+  const [miniAiInput, setMiniAiInput] = useState("");
+  const [miniAiVisionImage, setMiniAiVisionImage] = useState(null);
+  const handleMiniAiSend = useCallback(
+    (text = miniAiInput) => {
+      const prompt = text.trim();
+      if ((!prompt && !miniAiVisionImage) || aiIsThinking) return;
+      setMiniAiInput("");
+      sendMessage(prompt, {
+        image: miniAiVisionImage,
+        navigateTo: (route, params) => navigation.navigate(route, params),
+        addProductToCart: async (product, quantity) => {
+          await addToCart(product, quantity);
+        },
+      });
+      setMiniAiVisionImage(null);
+    },
+    [
+      addToCart,
+      aiIsThinking,
+      miniAiInput,
+      miniAiVisionImage,
+      navigation,
+      sendMessage,
+    ],
+  );
+  const pickMiniAiVisionImage = useCallback(async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ["images"],
+      allowsEditing: true,
+      quality: 0.8,
+    });
+    if (result.canceled || !result.assets?.[0]) return;
+    const asset = result.assets[0];
+    const compressed = await compressProductImage(
+      asset.uri,
+      Platform.OS === "web" ? asset.file || null : null,
+    );
+    if (Platform.OS === "web" && compressed.pickedFile) {
+      const bytes = new Uint8Array(await compressed.pickedFile.arrayBuffer());
+      let binary = "";
+      for (let index = 0; index < bytes.length; index += 1) {
+        binary += String.fromCharCode(bytes[index]);
+      }
+      setMiniAiVisionImage(`data:image/jpeg;base64,${btoa(binary)}`);
+      return;
+    }
+    const base64 = await FileSystem.readAsStringAsync(compressed.uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    setMiniAiVisionImage(`data:image/jpeg;base64,${base64}`);
+  }, []);
+  return (
+    <View style={styles.aiPanel}>
+      <View style={styles.aiHeader}>
+        <LinearGradient
+          colors={[c.gradientStart, c.accent]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.aiOrb}
+        >
+          <Ionicons name="sparkles" size={16} color="#fff" />
+        </LinearGradient>
+        <View style={styles.aiHeaderCopy}>
+          <Text style={styles.aiTitle}>Tag AI</Text>
+          <View style={styles.aiStatusRow}>
+            <View style={styles.aiOnlineDot} />
+            <Text style={styles.aiStatus}>Ready to help</Text>
+          </View>
+        </View>
+        <Pressable
+          onPress={() => navigation.navigate("TagAI")}
+          accessibilityRole="button"
+          accessibilityLabel="Open full Tag AI chat"
+          hitSlop={8}
+        >
+          <Ionicons name="expand-outline" size={17} color={c.muted} />
+        </Pressable>
+      </View>
+      <ScrollView
+        style={styles.aiConversation}
+        contentContainerStyle={styles.aiConversationContent}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}
+      >
+        {aiMessages.length ? (
+          aiMessages.map((message) => (
+            <View key={message.id}>
+              {message.role === "assistant" &&
+              Array.isArray(message.tools) &&
+              message.tools.length ? (
+                <View style={styles.aiToolRow}>
+                  {message.tools.map((tool, index) => (
+                    <View
+                      key={`${tool.name}-${index}`}
+                      style={styles.aiToolChip}
+                    >
+                      <Ionicons
+                        name={
+                          tool.status === "error"
+                            ? "alert-circle"
+                            : "checkmark-circle"
+                        }
+                        size={11}
+                        color={
+                          tool.status === "error" ? c.badgeDanger : c.primary
+                        }
+                      />
+                      <Text numberOfLines={1} style={styles.aiToolText}>
+                        {tool.label || tool.name}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+              <View
+                style={[
+                  styles.aiMessageBubble,
+                  message.role === "user"
+                    ? styles.aiUserBubble
+                    : styles.aiReplyBubble,
+                ]}
+              >
+                {message.image ? (
+                  <Image
+                    source={{ uri: message.image }}
+                    style={styles.aiAttachedImage}
+                    resizeMode="cover"
+                  />
+                ) : null}
+                {message.text ? (
+                  <Text
+                    numberOfLines={4}
+                    style={[
+                      styles.aiMessageText,
+                      message.role === "user" && styles.aiUserText,
+                    ]}
+                  >
+                    {message.text}
+                  </Text>
+                ) : null}
+              </View>
+              {message.role === "assistant" &&
+              Array.isArray(message.products) ? (
+                <TagAIProductCardRow products={message.products} />
+              ) : null}
+            </View>
+          ))
+        ) : (
+          <View style={[styles.aiMessageBubble, styles.aiReplyBubble]}>
+            <Text style={styles.aiMessageText}>
+              Hi! I can help you find products, compare options, or spot a great
+              deal.
+            </Text>
+          </View>
+        )}
+        {aiIsThinking ? (
+          <View style={[styles.aiMessageBubble, styles.aiReplyBubble]}>
+            <Text style={styles.aiThinking}>Finding an answer…</Text>
+          </View>
+        ) : null}
+      </ScrollView>
+      {!aiMessages.length ? (
+        <View style={styles.aiPromptRow}>
+          {["Find today's deals", "Shop headphones"].map((prompt) => (
+            <Pressable
+              key={prompt}
+              style={styles.aiPromptChip}
+              onPress={() => handleMiniAiSend(prompt)}
+              disabled={aiIsThinking}
+            >
+              <Text style={styles.aiPromptText}>{prompt}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      <View style={styles.aiComposer}>
+        {miniAiVisionImage ? (
+          <View style={styles.aiImagePreview}>
+            <Image
+              source={{ uri: miniAiVisionImage }}
+              style={styles.aiImagePreviewImage}
+            />
+            <Pressable
+              onPress={() => setMiniAiVisionImage(null)}
+              style={styles.aiImageRemove}
+              accessibilityRole="button"
+              accessibilityLabel="Remove attached image"
+              hitSlop={6}
+            >
+              <Ionicons name="close" size={11} color="#fff" />
+            </Pressable>
+          </View>
+        ) : null}
+        <Pressable
+          onPress={pickMiniAiVisionImage}
+          disabled={aiIsThinking}
+          style={styles.aiAttachButton}
+          accessibilityRole="button"
+          accessibilityLabel="Attach image to Tag AI message"
+        >
+          <Ionicons name="image-outline" size={17} color={c.primary} />
+        </Pressable>
+        <TextInput
+          value={miniAiInput}
+          onChangeText={setMiniAiInput}
+          onSubmitEditing={() => handleMiniAiSend()}
+          placeholder="Message Tag AI…"
+          placeholderTextColor={c.muted}
+          returnKeyType="send"
+          editable={!aiIsThinking}
+          style={styles.aiInput}
+          accessibilityLabel="Message Tag AI"
+        />
+        <Pressable
+          style={[
+            styles.aiSendButton,
+            ((!miniAiInput.trim() && !miniAiVisionImage) || aiIsThinking) &&
+              styles.aiSendDisabled,
+          ]}
+          onPress={() => handleMiniAiSend()}
+          disabled={(!miniAiInput.trim() && !miniAiVisionImage) || aiIsThinking}
+          accessibilityRole="button"
+          accessibilityLabel="Send message to Tag AI"
+        >
+          <Ionicons name="arrow-up" size={16} color="#fff" />
+        </Pressable>
+      </View>
+    </View>
+  );
+});
+
+const HomeCart = memo(function HomeCart({
+  navigation,
+  styles,
+  c,
+  headerHeight,
+}) {
+  const { items: cartItems, total: cartTotal, itemCount } = useCart();
+  return (
+    <View style={[styles.cartRail, { paddingTop: headerHeight + 8 }]}>
+      <View style={styles.cartPanel}>
+        <View style={styles.railHeading}>
+          <View style={styles.railIcon}>
+            <Ionicons name="cart-outline" size={17} color={c.primary} />
+          </View>
+          <Text style={styles.railTitle}>Your cart</Text>
+          <Text style={styles.cartCount}>{itemCount}</Text>
+        </View>
+        {cartItems.length ? (
+          <ScrollView
+            style={styles.cartList}
+            contentContainerStyle={styles.cartListContent}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+          >
+            {cartItems.slice(0, 6).map((item) => {
+              const { product, quantity, price } = item;
+              const unitPrice =
+                price ??
+                (product.discount > 0
+                  ? product.price * (1 - product.discount / 100)
+                  : product.price);
+              const imageUri = product.thumbnail || product.thumbnails?.[0];
+
+              return (
+                <Pressable
+                  key={item.id}
+                  style={styles.cartItem}
+                  onPress={() =>
+                    navigation.navigate("ProductDetail", { product })
+                  }
+                >
+                  {imageUri ? (
+                    <Image
+                      source={{ uri: imageUri }}
+                      style={styles.cartItemImage}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={styles.cartItemImageFallback}>
+                      <Ionicons
+                        name="image-outline"
+                        size={17}
+                        color={c.muted}
+                      />
+                    </View>
+                  )}
+                  <View style={styles.cartItemCopy}>
+                    <Text style={styles.cartItemTitle} numberOfLines={2}>
+                      {product.title}
+                    </Text>
+                    <Text style={styles.cartItemMeta}>Qty {quantity}</Text>
+                  </View>
+                  <Text style={styles.cartItemPrice}>
+                    GH₵{Number(unitPrice || 0).toLocaleString()}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {cartItems.length > 6 ? (
+              <Text style={styles.cartMore}>
+                +{cartItems.length - 6} more items
+              </Text>
+            ) : null}
+          </ScrollView>
+        ) : (
+          <View style={styles.emptyCart}>
+            <Ionicons name="bag-handle-outline" size={28} color={c.muted} />
+            <Text style={styles.emptyCartText}>Your cart is empty</Text>
+          </View>
+        )}
+        <View style={styles.cartFooter}>
+          <View style={styles.cartSubtotalRow}>
+            <Text style={styles.cartSubtotalLabel}>Subtotal</Text>
+            <Text style={styles.cartSubtotal}>
+              GH₵{Number(cartTotal || 0).toLocaleString()}
+            </Text>
+          </View>
+          <Pressable
+            style={styles.cartButton}
+            onPress={() => navigation.navigate("Cart")}
+            accessibilityRole="button"
+            accessibilityLabel={`View cart with ${itemCount} items`}
+          >
+            <Text style={styles.cartButtonText}>View cart</Text>
+            <Ionicons name="arrow-forward" size={14} color={c.onPrimary} />
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+});
 
 const buildHomeStyles = (c) =>
   StyleSheet.create({

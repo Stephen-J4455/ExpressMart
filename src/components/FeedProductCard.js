@@ -31,11 +31,12 @@ import { FlashSaleBadge } from "./FlashSaleBadge";
 import { ReportListingModal } from "./ReportListingModal";
 import { CollectionsPickerModal } from "./CollectionsPickerModal";
 import { FeedVideo } from "./FeedVideo";
+import { isProductPreview, loadedImageRatio, productAspectRatio } from "../utils/productPreview";
 import { LazyImage } from "./LazyImage";
 import { radius } from "../theme/colors";
 import { useTheme } from "../context/ThemeContext";
 import { useAppStyles } from "../hooks/useAppStyles";
-import { useCart } from "../context/CartContext";
+import { useAddToCart } from "../context/CartContext";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { supabase } from "../lib/supabase";
@@ -65,6 +66,7 @@ const FeedCardImage = memo(function FeedCardImage({
   placeholder,
   style,
   resizeMode,
+  onLoad,
   eager = false,
   loadSource = true,
 }) {
@@ -103,15 +105,38 @@ const FeedCardImage = memo(function FeedCardImage({
     <LazyImage
       key={`${uri}:${retryCount}`}
       source={{ uri }}
-      placeholderSource={placeholder}
+      // Use the card surface while scrolling instead of decoding a large
+      // bundled placeholder for every offscreen native image.
+      placeholderSource={Platform.OS === "web" ? placeholder : null}
+      placeholderColor={Platform.OS === "web" ? undefined : "transparent"}
       style={style}
       resizeMode={resizeMode}
       eager={Platform.OS !== "web" || eager}
       loadSource={loadSource}
+      onLoad={onLoad}
       onError={handleImageError}
     />
   );
 });
+
+// Reserve space from the URL, then use the actual image size for legacy uploads.
+function SingleFeedImage({ uri, style, ...props }) {
+  const [ratio, setRatio] = useState(() => productAspectRatio(uri));
+  const measure = useCallback((event) => {
+    const actual = loadedImageRatio(event);
+    if (actual) setRatio(actual);
+  }, []);
+
+  return (
+    <FeedCardImage
+      {...props}
+      uri={uri}
+      style={[style, { aspectRatio: ratio }]}
+      resizeMode="contain"
+      onLoad={measure}
+    />
+  );
+}
 
 let globalVideoMuted = true;
 let videoSoundHydrationPromise = null;
@@ -142,15 +167,17 @@ const hydrateVideoSoundPreference = () => {
   return videoSoundHydrationPromise;
 };
 
-const useGlobalVideoMuted = () => {
+const useGlobalVideoMuted = (enabled) => {
   const [muted, setMuted] = useState(globalVideoMuted);
 
   useEffect(() => {
     const listener = (nextMuted) => setMuted(nextMuted);
+    if (!enabled) return;
+    setMuted(globalVideoMuted);
     videoSoundListeners.add(listener);
     hydrateVideoSoundPreference();
     return () => videoSoundListeners.delete(listener);
-  }, []);
+  }, [enabled]);
 
   return [muted, setGlobalVideoMuted];
 };
@@ -200,7 +227,7 @@ export const FeedProductCard = memo(function FeedProductCard({
   const route = useRoute();
   const toast = useToast();
   const { isAuthenticated, user } = useAuth();
-  const { addToCart } = useCart();
+  const addToCart = useAddToCart();
 
   // --- Derived product data -------------------------------------------------
   const images = useMemo(() => {
@@ -266,13 +293,17 @@ export const FeedProductCard = memo(function FeedProductCard({
   const [variantVisible, setVariantVisible] = useState(false);
   const [selectedColor, setSelectedColor] = useState(null);
   const [selectedSize, setSelectedSize] = useState(null);
-  const [singleImageSize, setSingleImageSize] = useState({
-    uri: null,
-    ratio: 1,
-  });
-  const singleImageRatio =
-    singleImageSize.uri === images[0] ? singleImageSize.ratio : 1;
-  const [videoMuted, setVideoMuted] = useGlobalVideoMuted();
+  const cover = isProductPreview(product.thumbnail)
+    ? resolveMediaUrl(product.thumbnail, R2_FOLDERS.PRODUCTS)
+    : images[0];
+  const videoSource = useMemo(
+    () =>
+      videoUrl ? { uri: resolveMediaUrl(videoUrl, R2_FOLDERS.PRODUCTS) } : null,
+    [videoUrl],
+  );
+  const mountVideo =
+    showVideo && !!videoUrl && isVideoActive && isPlaybackAllowed;
+  const [videoMuted, setVideoMuted] = useGlobalVideoMuted(mountVideo);
   const [videoPaused, setVideoPaused] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -288,7 +319,7 @@ export const FeedProductCard = memo(function FeedProductCard({
     setVideoReady(false);
     setVideoDuration(0);
     setVideoProgress(0);
-  }, [videoUrl]);
+  }, [videoUrl, mountVideo]);
 
   const formatVideoTime = (seconds) => {
     const totalSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -331,29 +362,6 @@ export const FeedProductCard = memo(function FeedProductCard({
   const [commentRating, setCommentRating] = useState(5);
   const [commentPosting, setCommentPosting] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
-
-  useEffect(() => {
-    if (!loadImages || images.length !== 1 || !images[0]) return undefined;
-
-    let cancelled = false;
-    const uri = images[0];
-    Image.getSize(
-      uri,
-      (width, height) => {
-        if (cancelled) return;
-        setSingleImageSize({
-          uri,
-          ratio: width > 0 && height > 0 ? width / height : 1,
-        });
-      },
-      () => {
-        if (!cancelled) setSingleImageSize({ uri, ratio: 1 });
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [images, loadImages]);
 
   const openProduct = () => {
     if (onPress) return onPress();
@@ -633,7 +641,7 @@ export const FeedProductCard = memo(function FeedProductCard({
 
   const description = String(product.description || "").trim();
 
-  const isSingleImageCard = !videoUrl && images.length === 1;
+  const isSingleImageCard = !(showVideo && videoUrl) && images.length === 1;
 
   return (
     <View style={[styles.card, isSingleImageCard && styles.singleImageCard]}>
@@ -744,31 +752,36 @@ export const FeedProductCard = memo(function FeedProductCard({
           <View style={[styles.mediaGridSingle, styles.videoMedia]}>
             {images[0] ? (
               <FeedCardImage
-                uri={images[0]}
+                uri={cover}
                 style={StyleSheet.absoluteFill}
                 resizeMode="cover"
-                loadSource
+                loadSource={loadImages}
               />
             ) : null}
-            <FeedVideo
-              ref={videoRef}
-              source={{ uri: resolveMediaUrl(videoUrl, R2_FOLDERS.PRODUCTS) }}
-              style={[StyleSheet.absoluteFill, !videoReady && styles.videoHidden]}
-              resizeMode="cover"
-              paused={!isPlaybackAllowed || !isVideoActive || videoPaused}
-              muted={videoMuted}
-              repeat
-              onLoad={(meta) => {
-                setVideoDuration(Number(meta?.duration) || 0);
-              }}
-              onReadyForDisplay={() => setVideoReady(true)}
-              onProgress={(progress) => {
-                if (progress?.currentTime != null) {
-                  setVideoProgress(Number(progress.currentTime) || 0);
-                }
-              }}
-            />
-            {!videoReady && (
+            {mountVideo && (
+              <FeedVideo
+                ref={videoRef}
+                source={videoSource}
+                style={[
+                  StyleSheet.absoluteFill,
+                  !videoReady && styles.videoHidden,
+                ]}
+                resizeMode="cover"
+                paused={!isPlaybackAllowed || !isVideoActive || videoPaused}
+                muted={videoMuted}
+                repeat
+                onLoad={(meta) => {
+                  setVideoDuration(Number(meta?.duration) || 0);
+                }}
+                onReadyForDisplay={() => setVideoReady(true)}
+                onProgress={(progress) => {
+                  if (progress?.currentTime != null) {
+                    setVideoProgress(Number(progress.currentTime) || 0);
+                  }
+                }}
+              />
+            )}
+            {mountVideo && !videoReady && (
               <View style={styles.videoLoadingOverlay} pointerEvents="none">
                 <ActivityIndicator size="large" color="#fff" />
               </View>
@@ -778,76 +791,82 @@ export const FeedProductCard = memo(function FeedProductCard({
                 <Ionicons name="play" size={44} color="#fff" />
               </View>
             )}
-            <View style={styles.videoBottomRow}>
-              {videoDuration > 0 && (
-                <View style={styles.videoProgressContainer}>
-                  <Text style={styles.videoTimeText}>
-                    {formatVideoTime(videoProgress)}
-                  </Text>
+            {mountVideo && (
+              <View style={styles.videoBottomRow}>
+                {videoDuration > 0 && (
+                  <View style={styles.videoProgressContainer}>
+                    <Text style={styles.videoTimeText}>
+                      {formatVideoTime(videoProgress)}
+                    </Text>
+                    <Pressable
+                      style={styles.videoProgressTrack}
+                      onPress={(event) => {
+                        event.stopPropagation?.();
+                        seekVideo(event);
+                      }}
+                      onLayout={(event) =>
+                        setVideoProgressWidth(event.nativeEvent.layout.width)
+                      }
+                      accessibilityRole="adjustable"
+                      accessibilityLabel="Video progress"
+                    >
+                      <View
+                        style={[
+                          styles.videoProgressFill,
+                          {
+                            width: `${Math.min(
+                              100,
+                              (videoProgress / videoDuration) * 100,
+                            )}%`,
+                          },
+                        ]}
+                      />
+                    </Pressable>
+                    <Text style={styles.videoTimeText}>
+                      {formatVideoTime(videoDuration)}
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.videoControls}>
                   <Pressable
-                    style={styles.videoProgressTrack}
+                    style={styles.videoControlButton}
                     onPress={(event) => {
                       event.stopPropagation?.();
-                      seekVideo(event);
+                      setVideoPaused((paused) => !paused);
                     }}
-                    onLayout={(event) =>
-                      setVideoProgressWidth(event.nativeEvent.layout.width)
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      videoPaused ? "Play video" : "Pause video"
                     }
-                    accessibilityRole="adjustable"
-                    accessibilityLabel="Video progress"
+                    hitSlop={8}
                   >
-                    <View
-                      style={[
-                        styles.videoProgressFill,
-                        {
-                          width: `${Math.min(
-                            100,
-                            (videoProgress / videoDuration) * 100,
-                          )}%`,
-                        },
-                      ]}
+                    <Ionicons
+                      name={videoPaused ? "play" : "pause"}
+                      size={16}
+                      color="#fff"
                     />
                   </Pressable>
-                  <Text style={styles.videoTimeText}>
-                    {formatVideoTime(videoDuration)}
-                  </Text>
+                  <Pressable
+                    style={styles.videoControlButton}
+                    onPress={(event) => {
+                      event.stopPropagation?.();
+                      setVideoMuted((muted) => !muted);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      videoMuted ? "Unmute video" : "Mute video"
+                    }
+                    hitSlop={8}
+                  >
+                    <Ionicons
+                      name={videoMuted ? "volume-mute" : "volume-high"}
+                      size={16}
+                      color="#fff"
+                    />
+                  </Pressable>
                 </View>
-              )}
-              <View style={styles.videoControls}>
-                <Pressable
-                  style={styles.videoControlButton}
-                  onPress={(event) => {
-                    event.stopPropagation?.();
-                    setVideoPaused((paused) => !paused);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={videoPaused ? "Play video" : "Pause video"}
-                  hitSlop={8}
-                >
-                  <Ionicons
-                    name={videoPaused ? "play" : "pause"}
-                    size={16}
-                    color="#fff"
-                  />
-                </Pressable>
-                <Pressable
-                  style={styles.videoControlButton}
-                  onPress={(event) => {
-                    event.stopPropagation?.();
-                    setVideoMuted((muted) => !muted);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={videoMuted ? "Unmute video" : "Mute video"}
-                  hitSlop={8}
-                >
-                  <Ionicons
-                    name={videoMuted ? "volume-mute" : "volume-high"}
-                    size={16}
-                    color="#fff"
-                  />
-                </Pressable>
               </View>
-            </View>
+            )}
           </View>
           {hasDiscount && (
             <View style={styles.discountBadge}>
@@ -872,8 +891,9 @@ export const FeedProductCard = memo(function FeedProductCard({
           >
             {images.length === 1 ? (
               !DISABLE_PRODUCT_IMAGE_RENDERING ? (
-                <FeedCardImage
-                  uri={images[0]}
+                <SingleFeedImage
+                  key={cover}
+                  uri={cover}
                   placeholder={
                     Platform.OS !== "web"
                       ? isDark
@@ -881,11 +901,7 @@ export const FeedProductCard = memo(function FeedProductCard({
                         : LIGHT_PLACEHOLDER
                       : undefined
                   }
-                  style={[
-                    styles.mediaSingle,
-                    { aspectRatio: singleImageRatio || 1 },
-                  ]}
-                  resizeMode="contain"
+                  style={styles.mediaSingle}
                   loadSource={loadImages}
                 />
               ) : (
@@ -901,7 +917,7 @@ export const FeedProductCard = memo(function FeedProductCard({
               <>
                 {Platform.OS === "web" ? (
                   <FeedCardImage
-                    uri={images[0]}
+                    uri={cover}
                     placeholder={isDark ? DARK_PLACEHOLDER : LIGHT_PLACEHOLDER}
                     style={styles.mediaTile}
                     resizeMode="cover"
@@ -910,7 +926,7 @@ export const FeedProductCard = memo(function FeedProductCard({
                   />
                 ) : (
                   <FeedCardImage
-                    uri={images[0]}
+                    uri={cover}
                     placeholder={isDark ? DARK_PLACEHOLDER : LIGHT_PLACEHOLDER}
                     style={styles.mediaTile}
                     resizeMode="cover"
@@ -979,7 +995,7 @@ export const FeedProductCard = memo(function FeedProductCard({
         <Pressable onPress={openProduct} style={styles.mediaWrap}>
           <Image
             source={require("../../assets/placeholder/placeholder.png")}
-            style={[styles.mediaGridSingle, styles.mediaSingle]}
+            style={[styles.mediaGridSingle, styles.mediaSingle, { minHeight: 200 }]}
             resizeMode="cover"
           />
         </Pressable>
@@ -1068,414 +1084,426 @@ export const FeedProductCard = memo(function FeedProductCard({
       </View>
 
       {/* ── Overflow menu ── */}
-      <Modal
-        visible={menuVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMenuVisible(false)}
-      >
-        <Pressable
-          style={styles.menuBackdrop}
-          onPress={() => setMenuVisible(false)}
+      {menuVisible && (
+        <Modal
+          visible={menuVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setMenuVisible(false)}
         >
-          <View style={styles.menuSheet}>
-            {[
-              {
-                icon: "flag-outline",
-                label: "Report listing",
-                // Open the report modal so the user picks a reason instead of
-                // sending a vague, untracked toast.
-                action: () => {
-                  setMenuVisible(false);
-                  if (!isAuthenticated) {
-                    toast.info(
-                      "Sign in required",
-                      "Please sign in to report a listing.",
-                    );
-                    navigation.navigate("Auth", {
-                      redirectTo: route?.name,
-                      redirectParams: route?.params,
-                    });
-                    return;
-                  }
-                  setReportVisible(true);
+          <Pressable
+            style={styles.menuBackdrop}
+            onPress={() => setMenuVisible(false)}
+          >
+            <View style={styles.menuSheet}>
+              {[
+                {
+                  icon: "flag-outline",
+                  label: "Report listing",
+                  // Open the report modal so the user picks a reason instead of
+                  // sending a vague, untracked toast.
+                  action: () => {
+                    setMenuVisible(false);
+                    if (!isAuthenticated) {
+                      toast.info(
+                        "Sign in required",
+                        "Please sign in to report a listing.",
+                      );
+                      navigation.navigate("Auth", {
+                        redirectTo: route?.name,
+                        redirectParams: route?.params,
+                      });
+                      return;
+                    }
+                    setReportVisible(true);
+                  },
                 },
-              },
-              {
-                icon: "share-social-outline",
-                label: "Share",
-                action: handleShare,
-              },
-              {
-                icon: "folder-open-outline",
-                // Real collections flow — opens the picker (and auth gate if
-                // the user is anonymous) instead of a "coming soon" toast.
-                label: "Add to collection",
-                action: () => {
-                  setMenuVisible(false);
-                  if (!isAuthenticated) {
-                    toast.info(
-                      "Sign in required",
-                      "Please sign in to use collections.",
-                    );
-                    navigation.navigate("Auth", {
-                      redirectTo: route?.name,
-                      redirectParams: route?.params,
-                    });
-                    return;
-                  }
-                  setCollectionsVisible(true);
+                {
+                  icon: "share-social-outline",
+                  label: "Share",
+                  action: handleShare,
                 },
-              },
-            ].map(({ icon, label, action }) => (
-              <Pressable key={label} style={styles.menuItem} onPress={action}>
-                <Ionicons name={icon} size={18} color={c.dark} />
-                <Text style={styles.menuItemText}>{label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </Pressable>
-      </Modal>
+                {
+                  icon: "folder-open-outline",
+                  // Real collections flow — opens the picker (and auth gate if
+                  // the user is anonymous) instead of a "coming soon" toast.
+                  label: "Add to collection",
+                  action: () => {
+                    setMenuVisible(false);
+                    if (!isAuthenticated) {
+                      toast.info(
+                        "Sign in required",
+                        "Please sign in to use collections.",
+                      );
+                      navigation.navigate("Auth", {
+                        redirectTo: route?.name,
+                        redirectParams: route?.params,
+                      });
+                      return;
+                    }
+                    setCollectionsVisible(true);
+                  },
+                },
+              ].map(({ icon, label, action }) => (
+                <Pressable key={label} style={styles.menuItem} onPress={action}>
+                  <Ionicons name={icon} size={18} color={c.dark} />
+                  <Text style={styles.menuItemText}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </Pressable>
+        </Modal>
+      )}
 
       {/* Sub-modals opened from the menu. Rendered outside the menu so each
           one is dismissable independently and the menu modal doesn't have to
           hold nested state. */}
-      <ReportListingModal
-        visible={reportVisible}
-        product={product}
-        onClose={() => setReportVisible(false)}
-      />
-      <CollectionsPickerModal
-        visible={collectionsVisible}
-        product={product}
-        onClose={() => setCollectionsVisible(false)}
-      />
+      {reportVisible && (
+        <ReportListingModal
+          visible={reportVisible}
+          product={product}
+          onClose={() => setReportVisible(false)}
+        />
+      )}
+      {collectionsVisible && (
+        <CollectionsPickerModal
+          visible={collectionsVisible}
+          product={product}
+          onClose={() => setCollectionsVisible(false)}
+        />
+      )}
 
       {/* ── Variant selection modal (products with colors/sizes) ── */}
-      <Modal
-        visible={variantVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setVariantVisible(false)}
-      >
-        <Pressable
-          style={styles.variantOverlay}
-          onPress={() => setVariantVisible(false)}
+      {variantVisible && (
+        <Modal
+          visible={variantVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setVariantVisible(false)}
         >
-          <View style={styles.variantModal}>
-            <View style={styles.variantHeader}>
-              <Text style={styles.variantTitle}>Select Options</Text>
-              <Pressable
-                onPress={() => setVariantVisible(false)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Close"
-              >
-                <Ionicons name="close" size={20} color={c.dark} />
-              </Pressable>
-            </View>
+          <Pressable
+            style={styles.variantOverlay}
+            onPress={() => setVariantVisible(false)}
+          >
+            <View style={styles.variantModal}>
+              <View style={styles.variantHeader}>
+                <Text style={styles.variantTitle}>Select Options</Text>
+                <Pressable
+                  onPress={() => setVariantVisible(false)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close"
+                >
+                  <Ionicons name="close" size={20} color={c.dark} />
+                </Pressable>
+              </View>
 
-            {product.colors && product.colors.length > 0 && (
-              <View style={styles.variantSection}>
-                <Text style={styles.variantLabel}>
-                  {product.colors.length > 1 ? "Color *" : "Color"}
-                </Text>
-                <View style={styles.variantOptionsRow}>
-                  {product.colors.map((colorName, index) => {
-                    const COLOR_MAP = {
-                      Black: "#000000",
-                      White: "#FFFFFF",
-                      Red: "#EF4444",
-                      Blue: "#3B82F6",
-                      Green: "#10B981",
-                      Yellow: "#F59E0B",
-                      Purple: "#8B5CF6",
-                      Pink: "#EC4899",
-                      Orange: "#F97316",
-                      Brown: "#92400E",
-                      Gray: "#6B7280",
-                      Navy: "#1E3A8A",
-                    };
-                    const isSelected = selectedColor === colorName;
-                    return (
-                      <Pressable
-                        key={index}
-                        onPress={() => setSelectedColor(colorName)}
-                        style={[
-                          styles.colorOption,
-                          isSelected && styles.colorOptionSelected,
-                        ]}
-                      >
-                        <View
+              {product.colors && product.colors.length > 0 && (
+                <View style={styles.variantSection}>
+                  <Text style={styles.variantLabel}>
+                    {product.colors.length > 1 ? "Color *" : "Color"}
+                  </Text>
+                  <View style={styles.variantOptionsRow}>
+                    {product.colors.map((colorName, index) => {
+                      const COLOR_MAP = {
+                        Black: "#000000",
+                        White: "#FFFFFF",
+                        Red: "#EF4444",
+                        Blue: "#3B82F6",
+                        Green: "#10B981",
+                        Yellow: "#F59E0B",
+                        Purple: "#8B5CF6",
+                        Pink: "#EC4899",
+                        Orange: "#F97316",
+                        Brown: "#92400E",
+                        Gray: "#6B7280",
+                        Navy: "#1E3A8A",
+                      };
+                      const isSelected = selectedColor === colorName;
+                      return (
+                        <Pressable
+                          key={index}
+                          onPress={() => setSelectedColor(colorName)}
                           style={[
-                            styles.smallColorDot,
-                            {
-                              backgroundColor: COLOR_MAP[colorName] || "#CCC",
-                            },
+                            styles.colorOption,
+                            isSelected && styles.colorOptionSelected,
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.smallColorDot,
+                              {
+                                backgroundColor: COLOR_MAP[colorName] || "#CCC",
+                              },
+                              isSelected && {
+                                borderColor: c.primary,
+                                borderWidth: 3,
+                              },
+                            ]}
+                          />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+
+              {product.sizes && product.sizes.length > 0 && (
+                <View style={styles.variantSection}>
+                  <Text style={styles.variantLabel}>
+                    {product.sizes.length > 1 ? "Size *" : "Size"}
+                  </Text>
+                  <View style={styles.variantOptionsRow}>
+                    {product.sizes.map((size, index) => {
+                      const isSelected = selectedSize === size;
+                      return (
+                        <Pressable
+                          key={index}
+                          onPress={() => setSelectedSize(size)}
+                          style={[
+                            styles.sizeOption,
                             isSelected && {
                               borderColor: c.primary,
-                              borderWidth: 3,
-                            },
-                          ]}
-                        />
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
-            )}
-
-            {product.sizes && product.sizes.length > 0 && (
-              <View style={styles.variantSection}>
-                <Text style={styles.variantLabel}>
-                  {product.sizes.length > 1 ? "Size *" : "Size"}
-                </Text>
-                <View style={styles.variantOptionsRow}>
-                  {product.sizes.map((size, index) => {
-                    const isSelected = selectedSize === size;
-                    return (
-                      <Pressable
-                        key={index}
-                        onPress={() => setSelectedSize(size)}
-                        style={[
-                          styles.sizeOption,
-                          isSelected && {
-                            borderColor: c.primary,
-                            backgroundColor: c.surface,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.sizeOptionText,
-                            isSelected && {
-                              color: c.primary,
-                              fontWeight: "700",
+                              backgroundColor: c.surface,
                             },
                           ]}
                         >
-                          {size}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                          <Text
+                            style={[
+                              styles.sizeOptionText,
+                              isSelected && {
+                                color: c.primary,
+                                fontWeight: "700",
+                              },
+                            ]}
+                          >
+                            {size}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
                 </View>
-              </View>
-            )}
-
-            <Pressable
-              style={styles.variantAddButton}
-              onPress={handleConfirmVariant}
-            >
-              <View
-                style={[
-                  styles.variantAddGradient,
-                  { backgroundColor: c.primary },
-                ]}
-              >
-                <Text style={styles.variantAddText}>Add to Cart</Text>
-              </View>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Modal>
-
-      {/* ── Comments modal (product reviews with comments) ── */}
-      <Modal
-        visible={commentModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setCommentModalVisible(false)}
-      >
-        <Pressable
-          style={styles.commentModalBackdrop}
-          onPress={() => setCommentModalVisible(false)}
-        >
-          <KeyboardStickyView>
-            <Pressable style={styles.commentModalSheet} onPress={() => {}}>
-              <View style={styles.commentModalHandle} />
-              <View style={styles.commentModalHeader}>
-                <Text style={styles.commentModalTitle}>
-                  Comments ({commentCount})
-                </Text>
-                <Pressable
-                  onPress={() => setCommentModalVisible(false)}
-                  hitSlop={8}
-                >
-                  <Ionicons name="close" size={22} color={c.dark} />
-                </Pressable>
-              </View>
-
-              {commentsLoading ? (
-                <View style={styles.commentModalLoading}>
-                  <ActivityIndicator color={c.primary} />
-                </View>
-              ) : (
-                <ScrollView
-                  style={styles.commentList}
-                  contentContainerStyle={styles.commentListContent}
-                  keyboardShouldPersistTaps="always"
-                >
-                  {comments.length === 0 ? (
-                    <View style={styles.commentEmpty}>
-                      <View style={styles.commentEmptyIcon}>
-                        <Ionicons
-                          name="chatbubble-ellipses-outline"
-                          size={26}
-                          color={c.primary}
-                        />
-                      </View>
-                      <Text style={styles.commentEmptyTitle}>
-                        No comments yet
-                      </Text>
-                      <Text style={styles.commentEmptyText}>
-                        Be the first to share what you think.
-                      </Text>
-                    </View>
-                  ) : (
-                    comments.map((cm) => (
-                      <View key={cm.id} style={styles.commentItem}>
-                        <View style={styles.commentAvatarWrap}>
-                          {cm.author_avatar ? (
-                            <Image
-                              source={{ uri: cm.author_avatar }}
-                              style={styles.commentAvatar}
-                            />
-                          ) : (
-                            <View style={styles.commentAvatarFallback}>
-                              <Ionicons
-                                name="person"
-                                size={14}
-                                color={c.primary}
-                              />
-                            </View>
-                          )}
-                        </View>
-                        <View style={styles.commentBody}>
-                          <View style={styles.commentAuthorRow}>
-                            <Text style={styles.commentAuthor}>
-                              {cm.author_name}
-                            </Text>
-                            {cm.rating ? (
-                              <View style={styles.commentStars}>
-                                {[1, 2, 3, 4, 5].map((s) => (
-                                  <Ionicons
-                                    key={s}
-                                    name={
-                                      s <= cm.rating ? "star" : "star-outline"
-                                    }
-                                    size={11}
-                                    color={REVIEW_STAR_COLOR}
-                                  />
-                                ))}
-                              </View>
-                            ) : null}
-                          </View>
-                          <Text style={styles.commentText}>{cm.comment}</Text>
-                        </View>
-                      </View>
-                    ))
-                  )}
-                </ScrollView>
               )}
 
-              {/* Star rating selector for the new comment */}
-              <View style={styles.commentRatingRow}>
-                <Text style={styles.commentRatingLabel}>Your rating</Text>
-                <View style={styles.commentRatingStars}>
-                  {[1, 2, 3, 4, 5].map((s) => (
-                    <Pressable
-                      key={s}
-                      onPress={() => setCommentRating(s)}
-                      hitSlop={4}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${s} star${s > 1 ? "s" : ""}`}
-                    >
-                      <Ionicons
-                        name={s <= commentRating ? "star" : "star-outline"}
-                        size={24}
-                        color={REVIEW_STAR_COLOR}
-                      />
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-
-              <View style={styles.commentInputRow}>
-                <TextInput
-                  style={styles.commentInput}
-                  placeholder="Add a comment…"
-                  placeholderTextColor={c.muted}
-                  value={commentText}
-                  onChangeText={setCommentText}
-                  multiline
-                  editable={!commentPosting}
-                />
-                <Pressable
+              <Pressable
+                style={styles.variantAddButton}
+                onPress={handleConfirmVariant}
+              >
+                <View
                   style={[
-                    styles.commentSendBtn,
-                    (!commentText.trim() || commentPosting) &&
-                      styles.commentSendBtnDisabled,
+                    styles.variantAddGradient,
+                    { backgroundColor: c.primary },
                   ]}
-                  onPress={handleSendComment}
-                  disabled={!commentText.trim() || commentPosting}
                 >
-                  {commentPosting ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Ionicons name="send" size={18} color="#fff" />
-                  )}
-                </Pressable>
-              </View>
-            </Pressable>
-          </KeyboardStickyView>
-        </Pressable>
-      </Modal>
+                  <Text style={styles.variantAddText}>Add to Cart</Text>
+                </View>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Modal>
+      )}
+
+      {/* ── Comments modal (product reviews with comments) ── */}
+      {commentModalVisible && (
+        <Modal
+          visible={commentModalVisible}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setCommentModalVisible(false)}
+        >
+          <Pressable
+            style={styles.commentModalBackdrop}
+            onPress={() => setCommentModalVisible(false)}
+          >
+            <KeyboardStickyView>
+              <Pressable style={styles.commentModalSheet} onPress={() => {}}>
+                <View style={styles.commentModalHandle} />
+                <View style={styles.commentModalHeader}>
+                  <Text style={styles.commentModalTitle}>
+                    Comments ({commentCount})
+                  </Text>
+                  <Pressable
+                    onPress={() => setCommentModalVisible(false)}
+                    hitSlop={8}
+                  >
+                    <Ionicons name="close" size={22} color={c.dark} />
+                  </Pressable>
+                </View>
+
+                {commentsLoading ? (
+                  <View style={styles.commentModalLoading}>
+                    <ActivityIndicator color={c.primary} />
+                  </View>
+                ) : (
+                  <ScrollView
+                    style={styles.commentList}
+                    contentContainerStyle={styles.commentListContent}
+                    keyboardShouldPersistTaps="always"
+                  >
+                    {comments.length === 0 ? (
+                      <View style={styles.commentEmpty}>
+                        <View style={styles.commentEmptyIcon}>
+                          <Ionicons
+                            name="chatbubble-ellipses-outline"
+                            size={26}
+                            color={c.primary}
+                          />
+                        </View>
+                        <Text style={styles.commentEmptyTitle}>
+                          No comments yet
+                        </Text>
+                        <Text style={styles.commentEmptyText}>
+                          Be the first to share what you think.
+                        </Text>
+                      </View>
+                    ) : (
+                      comments.map((cm) => (
+                        <View key={cm.id} style={styles.commentItem}>
+                          <View style={styles.commentAvatarWrap}>
+                            {cm.author_avatar ? (
+                              <Image
+                                source={{ uri: cm.author_avatar }}
+                                style={styles.commentAvatar}
+                              />
+                            ) : (
+                              <View style={styles.commentAvatarFallback}>
+                                <Ionicons
+                                  name="person"
+                                  size={14}
+                                  color={c.primary}
+                                />
+                              </View>
+                            )}
+                          </View>
+                          <View style={styles.commentBody}>
+                            <View style={styles.commentAuthorRow}>
+                              <Text style={styles.commentAuthor}>
+                                {cm.author_name}
+                              </Text>
+                              {cm.rating ? (
+                                <View style={styles.commentStars}>
+                                  {[1, 2, 3, 4, 5].map((s) => (
+                                    <Ionicons
+                                      key={s}
+                                      name={
+                                        s <= cm.rating ? "star" : "star-outline"
+                                      }
+                                      size={11}
+                                      color={REVIEW_STAR_COLOR}
+                                    />
+                                  ))}
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text style={styles.commentText}>{cm.comment}</Text>
+                          </View>
+                        </View>
+                      ))
+                    )}
+                  </ScrollView>
+                )}
+
+                {/* Star rating selector for the new comment */}
+                <View style={styles.commentRatingRow}>
+                  <Text style={styles.commentRatingLabel}>Your rating</Text>
+                  <View style={styles.commentRatingStars}>
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Pressable
+                        key={s}
+                        onPress={() => setCommentRating(s)}
+                        hitSlop={4}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${s} star${s > 1 ? "s" : ""}`}
+                      >
+                        <Ionicons
+                          name={s <= commentRating ? "star" : "star-outline"}
+                          size={24}
+                          color={REVIEW_STAR_COLOR}
+                        />
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+
+                <View style={styles.commentInputRow}>
+                  <TextInput
+                    style={styles.commentInput}
+                    placeholder="Add a comment…"
+                    placeholderTextColor={c.muted}
+                    value={commentText}
+                    onChangeText={setCommentText}
+                    multiline
+                    editable={!commentPosting}
+                  />
+                  <Pressable
+                    style={[
+                      styles.commentSendBtn,
+                      (!commentText.trim() || commentPosting) &&
+                        styles.commentSendBtnDisabled,
+                    ]}
+                    onPress={handleSendComment}
+                    disabled={!commentText.trim() || commentPosting}
+                  >
+                    {commentPosting ? (
+                      <ActivityIndicator size="small" color="#fff" />
+                    ) : (
+                      <Ionicons name="send" size={18} color="#fff" />
+                    )}
+                  </Pressable>
+                </View>
+              </Pressable>
+            </KeyboardStickyView>
+          </Pressable>
+        </Modal>
+      )}
 
       {/* ── Swipeable gallery modal (3+ images) ── */}
-      <Modal
-        visible={galleryVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setGalleryVisible(false)}
-      >
-        <View style={styles.galleryBackdrop}>
-          <ScrollView
-            horizontal
-            pagingEnabled
-            showsHorizontalScrollIndicator={false}
-            onScroll={(e) =>
-              setGalleryIndex(
-                Math.round(e.nativeEvent.contentOffset.x / PAGE_WIDTH),
-              )
-            }
-            scrollEventThrottle={16}
-            ref={(ref) => {
-              if (ref && galleryIndex > 0) {
-                ref.scrollTo({
-                  x: galleryIndex * PAGE_WIDTH,
-                  animated: false,
-                });
+      {galleryVisible && (
+        <Modal
+          visible={galleryVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setGalleryVisible(false)}
+        >
+          <View style={styles.galleryBackdrop}>
+            <ScrollView
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onScroll={(e) =>
+                setGalleryIndex(
+                  Math.round(e.nativeEvent.contentOffset.x / PAGE_WIDTH),
+                )
               }
-            }}
-          >
-            {images.map((uri, i) => (
-              <Pressable
-                key={i}
-                onPress={() => setGalleryVisible(false)}
-                style={styles.galleryPage}
-              >
-                <Image source={{ uri }} style={styles.galleryImage} />
-              </Pressable>
-            ))}
-          </ScrollView>
-          <View style={styles.galleryCounter}>
-            <Text style={styles.galleryCounterText}>
-              {galleryIndex + 1} / {images.length}
-            </Text>
+              scrollEventThrottle={16}
+              ref={(ref) => {
+                if (ref && galleryIndex > 0) {
+                  ref.scrollTo({
+                    x: galleryIndex * PAGE_WIDTH,
+                    animated: false,
+                  });
+                }
+              }}
+            >
+              {images.map((uri, i) => (
+                <Pressable
+                  key={i}
+                  onPress={() => setGalleryVisible(false)}
+                  style={styles.galleryPage}
+                >
+                  <Image source={{ uri }} style={styles.galleryImage} />
+                </Pressable>
+              ))}
+            </ScrollView>
+            <View style={styles.galleryCounter}>
+              <Text style={styles.galleryCounterText}>
+                {galleryIndex + 1} / {images.length}
+              </Text>
+            </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      )}
     </View>
   );
 });
@@ -1509,11 +1537,13 @@ const FeedWishlistButton = ({
     const load = async () => {
       if (!supabase || !productId) return;
       try {
-        const { count: wishCount } = await supabase
-          .from("express_wishlists")
-          .select("*", { count: "exact", head: true })
-          .eq("product_id", productId);
-        if (mounted) setCount(wishCount ?? 0);
+        if (initialCount == null) {
+          const { count: wishCount } = await supabase
+            .from("express_wishlists")
+            .select("*", { count: "exact", head: true })
+            .eq("product_id", productId);
+          if (mounted) setCount(wishCount ?? 0);
+        }
         if (user) {
           const { data } = await supabase
             .from("express_wishlists")
@@ -1531,7 +1561,7 @@ const FeedWishlistButton = ({
     return () => {
       mounted = false;
     };
-  }, [productId, user]);
+  }, [productId, user, initialCount]);
 
   // ── Realtime like count ───────────────────────────────────────────────────
   // Keeps the heart counter live as OTHER users wishlist/unwishlist. The
@@ -1702,11 +1732,14 @@ const buildFeedCardStyles = (c) =>
       borderColor: c.border,
       minHeight: 400,
 
-      shadowColor: "#000",
-      shadowOpacity: 0.08,
-      shadowRadius: 16,
-      shadowOffset: { width: 0, height: 8 },
-      elevation: 5,
+      // Adjacent full-width cards already have a divider. Avoid rendering
+      // a native shadow behind every image as the list moves.
+      ...(Platform.OS === "web" && {
+        shadowColor: "#000",
+        shadowOpacity: 0.08,
+        shadowRadius: 16,
+        shadowOffset: { width: 0, height: 8 },
+      }),
     },
     singleImageCard: {
       minHeight: 500,
@@ -1894,12 +1927,8 @@ const buildFeedCardStyles = (c) =>
       textShadowOffset: { width: 0, height: 1 },
       textShadowRadius: 2,
     },
-    // Single-image layout: full product visible (no crop), centered on a
-    // neutral surface instead of being zoomed/cropped by "cover".
     mediaSingle: {
       width: "100%",
-      minHeight: 200,
-
       backgroundColor: c.surface,
       alignItems: "center",
       justifyContent: "center",
