@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from "react";
+import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../context/ThemeContext";
@@ -30,6 +31,7 @@ import {
 } from "../services/marketplace/ui";
 import { result, useResource } from "../services/marketplace/api";
 import Canvas from "./Canvas";
+import { openDirections } from "./openDirections";
 const accra = { latitude: 5.6037, longitude: -0.187 };
 export const valid = (p) =>
   Number.isFinite(p?.latitude) &&
@@ -59,14 +61,7 @@ export function Directions({ pin }) {
     <Btn
       secondary
       icon="navigate-outline"
-      onPress={() =>
-        Linking.openURL(
-          "https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=;" +
-            pin.latitude +
-            "," +
-            pin.longitude,
-        )
-      }
+      onPress={() => openDirections(pin)}
     >
       Directions
     </Btn>
@@ -494,6 +489,58 @@ export function AddressFields({ value, set }) {
     </>
   );
 }
+async function nearbyPlaces(origin, km) {
+  const places = await result(
+    supabase.rpc("nearby_places", {
+      lat: origin.latitude,
+      lng: origin.longitude,
+      km,
+    }),
+  );
+  // The nearby RPC only returns locations. Fetch images in batches per kind.
+  const images = new Map();
+  await Promise.all(
+    ["store", "service"].map(async (kind) => {
+      const ids = places.filter((p) => p.kind === kind).map((p) => p.place_id);
+      if (!ids.length) return;
+      const store = kind === "store";
+      const { data } = await supabase
+        .from(store ? "express_sellers" : "express_services")
+        .select(store ? "id,avatar" : "id,media")
+        .in("id", ids);
+      for (const row of data || []) {
+        const url = store ? row.avatar : row.media?.[0];
+        if (typeof url === "string" && /^https?:\/\//i.test(url))
+          images.set(kind + row.id, url);
+      }
+    }),
+  );
+  return places.map((p) => ({ ...p, image: images.get(p.kind + p.place_id) }));
+}
+
+function PlaceIcon({ place }) {
+  const [failed, setFailed] = useState(null);
+  const store = place.kind === "store";
+  if (place.image && failed !== place.image)
+    return (
+      <Image
+        source={{ uri: place.image }}
+        style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: "white" }}
+        contentFit={store ? "contain" : "cover"}
+        onError={() => setFailed(place.image)}
+      />
+    );
+  return (
+    <View style={[styles.icon, { backgroundColor: store ? "#daf6ef" : "#eee7ff" }]}>
+      <Ionicons
+        name={store ? "storefront" : "briefcase"}
+        color={store ? "#007562" : "#7140bc"}
+        size={20}
+      />
+    </View>
+  );
+}
+
 export function Nearby({ navigation: nav }) {
   const [origin, move] = useState(accra),
     center = useRef(accra),
@@ -503,17 +550,7 @@ export function Nearby({ navigation: nav }) {
     [selected, select] = useState(null),
     [today, available] = useState(false),
     [stars, rate] = useState(false);
-  const state = useResource(
-    () =>
-      result(
-        supabase.rpc("nearby_places", {
-          lat: origin.latitude,
-          lng: origin.longitude,
-          km,
-        }),
-      ),
-    [origin, km],
-  );
+  const state = useResource(() => nearbyPlaces(origin, km), [origin, km]);
   const rows = (state.data || []).filter(
     (p) =>
       (kind === "All" || kind === p.kind) &&
@@ -553,18 +590,7 @@ export function Nearby({ navigation: nav }) {
   const preview = (p) => (
     <View style={{ gap: 9, paddingVertical: 8 }}>
       <View style={styles.row}>
-        <View
-          style={[
-            styles.icon,
-            { backgroundColor: p.kind === "store" ? "#daf6ef" : "#eee7ff" },
-          ]}
-        >
-          <Ionicons
-            name={p.kind === "store" ? "storefront" : "briefcase"}
-            color={p.kind === "store" ? "#007562" : "#7140bc"}
-            size={20}
-          />
-        </View>
+        <PlaceIcon place={p} />
         <View style={{ flex: 1 }}>
           <T bold numberOfLines={1}>
             {p.title}

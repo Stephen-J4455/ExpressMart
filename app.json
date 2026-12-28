@@ -28,6 +28,7 @@
         "applinks:www.tagitshop.online"
       ],
       "infoPlist": {
+        "LSApplicationQueriesSchemes": ["maps", "comgooglemaps", "waze"],
         "UIBackgroundModes": [
           "remote-notification"
         ],

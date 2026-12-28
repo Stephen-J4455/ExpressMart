@@ -23,6 +23,7 @@ export function mapState({
     places: places.map((p) => ({
       pos: pair(p),
       active: p === selected,
+      image: p.image,
       service: p.kind === "service",
       title: String(p.title || "Business"),
       id: p.kind + p.place_id,

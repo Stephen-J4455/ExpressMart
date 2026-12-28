@@ -1,3 +1,4 @@
+import { commission, loadRules } from "./commission.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -95,36 +96,6 @@ const getRedisSettingToggle = async (supabaseClient: any) => {
     console.warn("Redis toggle lookup failed:", error);
     return envDefault;
   }
-};
-
-const getSettingValue = async (
-  supabaseClient: any,
-  key: string,
-  useRedis: boolean,
-): Promise<string | null> => {
-  const redisKey = `express:settings:${key}`;
-
-  if (useRedis) {
-    const cached = await redisGetJson<{ value: string | null }>(redisKey);
-    if (cached && Object.prototype.hasOwnProperty.call(cached, "value")) {
-      return cached.value;
-    }
-  }
-
-  const { data, error } = await supabaseClient
-    .from("express_settings")
-    .select("value")
-    .eq("key", key)
-    .maybeSingle();
-
-  if (error) throw error;
-
-  const value = data?.value ?? null;
-  if (useRedis) {
-    await redisSetJson(redisKey, { value });
-  }
-
-  return value;
 };
 
 const getSellerInfo = async (
@@ -734,25 +705,6 @@ serve(async (req) => {
       if (!cartItems || cartItems.length === 0)
         throw new Error("Cart is empty");
 
-      // Fetch global service_fee_percentage from express_settings
-      let serviceFeePercentage = 0;
-      try {
-        const serviceFeeSettingValue = await getSettingValue(
-          supabaseClient,
-          "service_fee_percentage",
-          redisEnabled,
-        );
-        if (serviceFeeSettingValue) {
-          serviceFeePercentage = parseFloat(serviceFeeSettingValue) || 0;
-        }
-      } catch (settingsErr) {
-        console.warn("Failed to fetch service_fee_percentage:", settingsErr);
-      }
-      console.log(
-        "📊 Service fee percentage from settings:",
-        serviceFeePercentage,
-      );
-
       // Group by seller and compute totals (including per-product shipping fees)
       const groups: Record<
         string,
@@ -787,17 +739,17 @@ serve(async (req) => {
         groups[sid].shippingFee = fee;
       }
 
-      // Compute per-seller service fee (% of that seller's product subtotal)
-      // Service fee is deducted from the seller's subaccount share — NOT added to customer total
+      // Snapshot the fee used for the split so later edits cannot change settlement.
+      const sellerIds = Object.keys(groups);
+      if (sellerIds.includes("null")) throw new Error("Missing product seller");
+      const rules = await loadRules(pricing, sellerIds);
       let totalServiceFee = 0;
-      Object.values(groups).forEach((g) => {
-        g.serviceFee =
-          serviceFeePercentage > 0
-            ? Math.round(((g.subtotal * serviceFeePercentage) / 100) * 100) /
-              100
-            : 0;
-        totalServiceFee += g.serviceFee;
-      });
+      for (const id of sellerIds) {
+        const items = cartItems.filter((item: any) => item.product.seller_id === id);
+        const quote = commission(items, rules.get(id)!);
+        Object.assign(groups[id], quote);
+        totalServiceFee += quote.serviceFee;
+      }
 
       // Customer pays: product subtotal + shipping − promo discount (service
       // fee is internal). The discount reduces both the charge and, pro-rata,
@@ -815,14 +767,11 @@ serve(async (req) => {
         subtotal,
         totalShippingFee,
         totalServiceFee,
-        serviceFeePercentage,
         discountAmount,
         couponCode,
         customerPays: customerTotal,
         note: "Service fee deducted from seller shares, not added to customer total",
       });
-
-      const sellerIds = Object.keys(groups);
 
       // Fetch all sellers in parallel (one DB round-trip instead of N sequential)
       let paystackSubaccounts: any[] = [];
@@ -845,7 +794,7 @@ serve(async (req) => {
       // Sellers missing a subaccount still need a sequential create_subaccount call.
       const needsSubaccount: { sid: string; seller: any }[] = [];
       for (const { sid, seller } of sellerResults) {
-        if (!seller) continue;
+        if (!seller) throw new Error("Could not load seller payment account");
         if (seller.payment_account) {
           subaccounts.push({
             seller_id: sid,
@@ -1353,27 +1302,6 @@ serve(async (req) => {
       totalShippingFee += itemShipping;
     });
 
-    // Fetch global service_fee_percentage from express_settings for order records
-    let serviceFeePercentage = 0;
-    try {
-      const serviceFeeSettingValue = await getSettingValue(
-        writeClient,
-        "service_fee_percentage",
-        redisEnabled,
-      );
-      if (serviceFeeSettingValue) {
-        serviceFeePercentage = parseFloat(serviceFeeSettingValue) || 0;
-      }
-    } catch (settingsErr) {
-      console.warn("Failed to fetch service_fee_percentage:", settingsErr);
-    }
-
-    // Calculate service fee as percentage of product subtotal
-    const calculatedServiceFee =
-      serviceFeePercentage > 0
-        ? Math.round(((subtotal * serviceFeePercentage) / 100) * 100) / 100
-        : 0;
-
     // Recover the destination locked before redirecting to Paystack.
     let shippingAddress = orderData?.shippingAddress ?? null;
     const locked = paystackData.data.metadata;
@@ -1441,8 +1369,6 @@ serve(async (req) => {
     console.log("💰 Order totals (verify):", {
       subtotal,
       overallShippingFee,
-      totalServiceFee: calculatedServiceFee,
-      serviceFeePercentage,
       customerPays: total,
       sellerId,
       note: "Service fee deducted from seller shares, not in customer total",
@@ -1476,6 +1402,8 @@ serve(async (req) => {
         groups[id].shippingFee = Number(lockedGroups[id].shippingFee);
       }
     }
+    // Pre-rollout checkouts already include serviceFee, but lack rule details.
+    const fallbackRules = lockedGroups ? null : await loadRules(writeClient, sellerIds);
     const createdOrders: any[] = [];
 
     for (const sid of sellerIds) {
@@ -1483,12 +1411,13 @@ serve(async (req) => {
       // Seller's shipping fee is computed from their products' shipping_fee
       const groupShippingFee = Math.round(group.shippingFee * 100) / 100;
 
-      // Service fee for this seller = percentage of their product subtotal
-      const groupServiceFee =
-        serviceFeePercentage > 0
-          ? Math.round(((group.subtotal * serviceFeePercentage) / 100) * 100) /
-            100
-          : 0;
+      const quote = lockedGroups?.[sid] ?? commission(group.items, fallbackRules!.get(sid)!);
+      const groupServiceFee = Number(quote.serviceFee);
+      if (!Number.isFinite(groupServiceFee) || groupServiceFee < 0 ||
+          Math.round(groupServiceFee * 100) > Math.round(group.subtotal * 100))
+        throw new Error("Invalid checkout commission");
+      const serviceFeePercentage = Number(quote.rule?.rate ??
+        (group.subtotal ? Math.round(groupServiceFee * 10000 / group.subtotal) / 100 : 0));
 
       // Total for this seller's order (what customer paid for their items) = subtotal + shipping
       // Service fee is internal — tracked in the record but NOT part of the customer-facing total
@@ -1515,20 +1444,12 @@ serve(async (req) => {
       // seller_amount: what the seller's subaccount actually receives:
       //   product_subtotal - service_fee + shipping_fees
       //   (service fee is deducted from seller's share by Paystack; platform keeps it)
-      const sellerAmount =
-        Math.round(
-          (group.subtotal - groupServiceFee + groupShippingFee) *
-            discountRatio *
-            100,
-        ) / 100;
-      // platform_commission / platform_amount: what the platform retains from
-      // this seller's order after the pro-rata promo discount (service fee +
-      // share of discount). Paystack processing fees are absorbed from this.
-      const platformCommission = Math.max(
-        Math.round((groupTotal - sellerAmount) * 100) / 100,
-        0,
-      );
-      const platformAmount = platformCommission;
+      const netPesewas = Math.round((group.subtotal - groupServiceFee + groupShippingFee) * 100);
+      const sellerAmount = Math.round(netPesewas * discountRatio) / 100;
+      const platformAmount = Math.max(Math.round((groupTotal - sellerAmount) * 100), 0) / 100;
+      // Finance sums these columns. Record each pesewa exactly once.
+      const platformCommission = Math.min(platformAmount, Math.round(Number(quote.flatFee ?? 0) * discountRatio * 100) / 100);
+      const percentageFee = Math.round((platformAmount - platformCommission) * 100) / 100;
       // Proportionally allocate the Paystack processing fee to this seller's order
       const customerTotalGHS = total; // what the customer actually paid (post-promo)
       const paystackFeePesewas = paystackData.data.fees ?? 0;
@@ -1557,7 +1478,7 @@ serve(async (req) => {
         status: "processing",
         subtotal: group.subtotal,
         shipping_fee: groupShippingFee,
-        service_fee: groupServiceFee,
+        service_fee: platformAmount,
         service_fee_pct: serviceFeePercentage,
         notes: orderData?.notes ?? null,
         paystack_reference: paystackData.data.reference ?? null,
@@ -1652,8 +1573,8 @@ serve(async (req) => {
           // Paystack fees_split breakdown (only present for subaccount splits)
           paystack_fee_split: paystackData.data.fees_split ?? null,
           // Service fee (% of product subtotal) — goes to MAIN Paystack account
-          service_fee_amount: groupServiceFee,
-          // Platform commission = service fee percentage of product subtotal
+          service_fee_amount: percentageFee,
+          // Flat commission on units above the threshold
           platform_commission: platformCommission,
           // Net amount the seller receives (product subtotal + shipping fees)
           seller_amount: sellerAmount,
@@ -1670,7 +1591,9 @@ serve(async (req) => {
               total_paystack_fee_pesewas: paystackFeePesewas,
               allocated_fee_pesewas: sellerPaystackFeePesewas,
               shipping_fee_ghs: groupShippingFee,
-              service_fee_ghs: groupServiceFee,
+              service_fee_ghs: percentageFee,
+              commission_rule: quote.rule,
+              flat_units: quote.flatUnits ?? 0,
               platform_commission_ghs: platformCommission,
               seller_amount_ghs: sellerAmount,
               platform_amount_ghs: platformAmount,

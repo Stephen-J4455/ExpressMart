@@ -8,7 +8,9 @@ export const mapPage = `<!doctype html><html><head>
 html,body,#map{width:100%;height:100%;margin:0;background:#eef2ef;font:14px system-ui;color:#253e3a}
 #status{position:absolute;top:42%;left:10%;right:10%;text-align:center;padding:12px;background:#fffffff5;border-radius:14px;pointer-events:none}
 .dot{width:34px;height:34px;display:grid;place-items:center;padding:0;cursor:pointer;border-radius:50%;border:2px solid white;box-shadow:0 2px 6px #152d4655}
-.dot.active{width:44px;height:44px;z-index:3;outline:4px solid #f0445840}
+.dot.photo{width:42px;height:42px}
+.dot img{position:absolute;inset:2px;width:calc(100% - 4px);height:calc(100% - 4px);border-radius:50%;background:white;object-fit:cover;pointer-events:none}
+.dot.active{width:50px;height:50px;z-index:3;outline:4px solid #f0445840}
 .dot svg{width:18px;height:18px;fill:none;stroke:white;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .maplibregl-ctrl-top-right{top:clamp(80px, min(32%, calc(100% - var(--bottom,0px) - 306px)), 45%);right:4px}
 .maplibregl-ctrl-bottom-right,.maplibregl-ctrl-bottom-left{bottom:var(--bottom,0px)}
@@ -128,6 +130,14 @@ try{
    el.className=p.active?'dot active':'dot';
    el.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(p.service?'M4 7h16v13H4z M9 7V4h6v3 M4 12h16 M12 11v3':'M3 10l2-6h14l2 6 M5 11v9h14v-9 M10 20v-6h4v6 M3 10q2 4 6 0q3 4 6 0q4 4 6 0')+'"/></svg>';
    el.title=p.title;el.setAttribute('aria-label',p.title);el.style.background=p.color;
+   if(p.image){
+    const img=document.createElement('img');
+    img.alt='';img.draggable=false;img.loading='lazy';
+    if(!p.service)img.style.objectFit='contain';
+    img.onload=()=>{el.classList.add('photo');img.style.opacity='1'};
+    img.onerror=()=>img.remove();
+    img.style.opacity='0';el.appendChild(img);img.src=p.image;
+   }
    const marker=new maplibregl.Marker({element:el}).setLngLat(p.pos).addTo(map);
    el.onclick=e=>{
     e.stopPropagation();

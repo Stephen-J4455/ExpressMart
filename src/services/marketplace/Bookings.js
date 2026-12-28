@@ -1,3 +1,4 @@
+import { Directions } from "../../maps/Location";
 import {Trip} from "../../maps/Trip";
 import { useState } from "react";
 import { FlatList, View } from "react-native";

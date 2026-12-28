@@ -23,6 +23,40 @@ export function categoryStyle(name) {
   return categoriesUI[name] || [name, "briefcase", "#e2ecff", "#244582"];
 }
 
+function ProviderIcon({ seller, size, load, bg, ink }) {
+  const [failed, setFailed] = useState(null);
+  const uri = seller?.avatar?.trim();
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        overflow: "hidden",
+        alignItems: "center",
+        justifyContent: "center",
+        backgroundColor: bg,
+      }}
+    >
+      {load && uri && failed !== uri ? (
+        <Image
+          source={{ uri }}
+          style={[StyleSheet.absoluteFill, { backgroundColor: "white" }]}
+          contentFit="contain"
+          recyclingKey={uri}
+          onError={() => setFailed(uri)}
+        />
+      ) : (
+        <Ionicons
+          name={seller?.id ? "storefront-outline" : "person-outline"}
+          size={size / 2}
+          color={ink}
+        />
+      )}
+    </View>
+  );
+}
+
 export const Listing = memo(function Listing({
   item: x,
   nav,
@@ -66,9 +100,7 @@ export const Listing = memo(function Listing({
     >
       {feed && (
         <View style={[s.line, { paddingHorizontal: 14, paddingVertical: 12 }]}>
-          <View style={{ backgroundColor: bg, borderRadius: 12, padding: 8 }}>
-            <Ionicons name={icon} size={20} color={ink} />
-          </View>
+          <ProviderIcon seller={x.seller} size={40} load={load} bg={bg} ink={ink} />
           <View style={{ flex: 1 }}>
             <View style={s.line}>
               <T bold numberOfLines={1} style={{ flexShrink: 1 }}>
@@ -147,6 +179,7 @@ export const Listing = memo(function Listing({
       <View style={s.details}>
         {!feed && (
           <View style={s.line}>
+            <ProviderIcon seller={x.seller} size={28} load={load} bg={bg} ink={ink} />
             <T muted numberOfLines={1} style={{ flexShrink: 1 }}>
               {x.seller?.name}
             </T>

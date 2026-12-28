@@ -1,3 +1,4 @@
+import { commission, loadRules } from "../../supabase/functions/payment/commission";
 import React, {
   useEffect,
   useState,
@@ -466,10 +467,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   const [editingProduct, setEditingProduct] = useState(null);
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
-  // Platform service-fee percentage — fetched once from express_settings
-  // (service_fee_percentage), the same single source of truth the payment
-  // edge function uses. null = not loaded / unavailable (breakdown hidden).
-  const [serviceFeePercent, setServiceFeePercent] = useState(null);
+  const [feeRule, setFeeRule] = useState(null);
 
   // ── TagAI tap targets for internal seller-admin features ───────────────
   // These let the AI assistant navigate to sub-features that aren't separate
@@ -527,28 +525,18 @@ export const SellerAdminScreen = ({ navigation, route }) => {
 
   useEffect(() => {
     let mounted = true;
-    (async () => {
-      try {
-        const { data, error } = await supabase
-          .from("express_settings")
-          .select("value")
-          .eq("key", "service_fee_percentage")
-          .maybeSingle();
-        if (!mounted || error || !data) return;
-        const parsed = parseFloat(data.value);
-        if (Number.isFinite(parsed)) setServiceFeePercent(parsed);
-      } catch (e) {
-        console.warn("Failed to load service_fee_percentage:", e?.message || e);
-      }
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, []);
-  // Derived numbers for the fee breakdown under the Price input.
+    setFeeRule(null);
+    if (!sellerId || !modalVisible) return;
+    loadRules(supabase, [sellerId])
+      .then((rules) => { if (mounted) setFeeRule(rules.get(sellerId)); })
+      .catch((error) => console.warn(error.message));
+    return () => { mounted = false; };
+  }, [sellerId, modalVisible]);
   const priceNum = parseFloat(price) || 0;
-  const platformFee =
-    serviceFeePercent != null ? (priceNum * serviceFeePercent) / 100 : 0;
+  const estimate = feeRule && priceNum > 0 && Number.isSafeInteger(Math.round(priceNum * 100))
+    ? commission([{ price: priceNum, quantity: 1 }], feeRule)
+    : null;
+  const platformFee = estimate?.serviceFee ?? 0;
   const [shippingFee, setShippingFee] = useState("");
   const [category, setCategory] = useState("");
   const [description, setDescription] = useState("");
@@ -6092,15 +6080,11 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                       />
                     </View>
                   </View>
-                  {/* Platform fee transparency — shows the exact cut the
-                      platform takes (from express_settings →
-                      service_fee_percentage, the same source the payment
-                      edge function uses) and what the seller receives. */}
-                  {serviceFeePercent != null && priceNum > 0 ? (
+                  {estimate ? (
                     <View style={styles.feeBreakdown}>
                       <View style={styles.feeRow}>
                         <Text style={styles.feeLabel}>
-                          Platform fee ({serviceFeePercent}%)
+                          Platform fee ({estimate.flatUnits ? "flat" : feeRule.rate + "%"})
                         </Text>
                         <Text style={styles.feeValue}>
                           GH₵{platformFee.toFixed(2)}
