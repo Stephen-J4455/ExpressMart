@@ -1,3 +1,4 @@
+import { mobileCheckout } from "../MobileCheckout";
 import { supabase } from "../../lib/supabase";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useState } from "react";
@@ -105,7 +106,7 @@ export async function openAttachment(path) {
 }
 export async function payment(body) {
   const { data, error } = await supabase.functions.invoke("service-payment", {
-    body,
+    body: {...body,mobileCheckout:true},
   });
   if (error || data?.error)
     throw Error(
@@ -117,6 +118,7 @@ export async function payment(body) {
         error?.message ||
         "Payment unavailable",
     );
+  if (data.gateway==="telcopay") return mobileCheckout(data);
   if (data.url) await Linking.openURL(data.url);
   return data;
 }

@@ -1,3 +1,9 @@
+import {
+  serviceRoute,
+  serviceStatus,
+  telcoAction,
+  webhook as telcoWebhook,
+} from "../_shared/telco.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.86.0";
 
 const headers = {
@@ -56,6 +62,11 @@ Deno.serve(async (req) => {
   }
   try {
     const raw = await req.text();
+    if (req.headers.has("x-telcopay-signature")) {
+      return reply(
+        await telcoWebhook(db, raw, req.headers.get("x-telcopay-signature")!),
+      );
+    }
     const body = JSON.parse(raw);
     const webhook = req.headers.has("x-paystack-signature");
     let ref = String(body.reference || ""), action = body.action;
@@ -81,6 +92,9 @@ Deno.serve(async (req) => {
       );
       if (error || !user) return reply({ error: "Sign in required" }, 401);
       buyer = user.id;
+      if (typeof action === "string" && action.startsWith("telco-")) {
+        return reply(await telcoAction(db, user, body));
+      }
       if (action === "start") {
         if (!user.email) {
           return reply({ error: "An email is required for checkout" }, 400);
@@ -94,6 +108,8 @@ Deno.serve(async (req) => {
           },
         });
         if (error) return reply({ error: error.message }, 400);
+        const mobile = await serviceRoute(db, p, body.mobileCheckout === true);
+        if (mobile) return reply(mobile);
         if (p.checkout_url) {
           return reply({ url: p.checkout_url, reference: p.reference });
         }
@@ -153,6 +169,11 @@ Deno.serve(async (req) => {
       .maybeSingle();
     if (!p || (!webhook && p.payer !== buyer && !admin && !providerRefund)) {
       return reply({ error: "Payment unavailable" }, 403);
+    }
+    if (p.gateway === "telcopay") {
+      if (action === "verify") return reply(await serviceStatus(db, ref));
+      if (providerRefund) return reply({ status: "manual_refund" });
+      throw Error("Record external refund in Payment gateways");
     }
     async function settle(event: string) {
       await db.rpc("service_settle", { ref, event }).throwOnError();

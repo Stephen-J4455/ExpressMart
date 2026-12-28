@@ -153,7 +153,7 @@ export function ServiceStudio({ navigation: nav, route }) {
             Tagit, commission is {rates.commission}% per payment. Price after
             service uses only a customer booking fee.{" "}
             {seller.payment_account
-              ? "Payouts use your connected Paystack account."
+              ? "Payouts use your registered account."
               : "Connect a Paystack account to receive payments."}
           </T>
           {active &&

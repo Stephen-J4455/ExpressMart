@@ -1,3 +1,4 @@
+import { directCheckout } from "../services/MobileCheckout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -842,6 +843,11 @@ export const StorefrontEditorScreen = ({ navigation, route }) => {
           "Your account needs an email address to make this payment.",
         );
       }
+      if(await directCheckout("enterprise_upgrade")){
+        toast.success("Enterprise upgrade activated");
+        await loadSeller();
+        return;
+      }
       const reference = generatePaymentReference(user.id);
       const init = await callEdgeFunction("payment", {
         action: "initialize-enterprise-upgrade",
@@ -1148,7 +1154,7 @@ export const StorefrontEditorScreen = ({ navigation, route }) => {
               <Text style={styles.saveButtonText}>
                 {enterpriseUpgradeFee === 0
                   ? "Activate Enterprise for free"
-                  : "Upgrade with Paystack"}
+                  : "Pay for upgrade"}
               </Text>
             </Pressable>
           ) : (

@@ -1,3 +1,4 @@
+import { mobileCheckout } from "../services/MobileCheckout";
 import {AddressFields,addressExtras} from "../maps/Location";
 import {useRoutes,Estimate} from "../maps/Location";
 import {Btn} from "../services/marketplace/ui";
@@ -750,7 +751,7 @@ export const CheckoutScreen = ({ navigation }) => {
       let init;
       try {
         init = await callEdgeFunction("payment", {
-          action: "initialize-payment",
+          action: "initialize-payment", mobileCheckout:true,
           amount: grandTotal,
           reference,
           discount_amount: promoDiscount,
@@ -774,7 +775,7 @@ export const CheckoutScreen = ({ navigation }) => {
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
             body: JSON.stringify({
-              action: "initialize-payment",
+              action: "initialize-payment", mobileCheckout:true,
               amount: grandTotal,
               reference,
               discount_amount: promoDiscount,
@@ -795,6 +796,10 @@ export const CheckoutScreen = ({ navigation }) => {
         }
       }
 
+      if (init?.data?.gateway === "telcopay") {
+        await mobileCheckout(init.data);
+        return await handlePaymentVerification(init.data.reference, orderData);
+      }
       if (init && init.success && init.data && init.data.authorization_url) {
         navigation.navigate("PaymentWebView", {
           authorization_url: init.data.authorization_url,
@@ -1335,7 +1340,7 @@ export const CheckoutScreen = ({ navigation }) => {
           {canPayOnDelivery && (
             <View style={styles.paymentChoices}>
               {[
-                { id: "momo", label: "Pay online", icon: "card-outline", description: "Secure checkout with Paystack" },
+                { id: "momo", label: "Pay online", icon: "card-outline", description: "Secure online checkout" },
                 { id: "pay_on_delivery", label: "Pay on delivery", icon: "cash-outline", description: "Pay the seller when your order arrives" },
               ].map(({ id, label, icon, description }) => {
                 const selected = paymentMethod === id;

@@ -1,3 +1,4 @@
+import {productCharge,orderReceipt} from "../_shared/telco.ts";
 import { commission, loadRules } from "./commission.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -773,6 +774,14 @@ serve(async (req) => {
         note: "Service fee deducted from seller shares, not added to customer total",
       });
 
+      if(body.mobileCheckout===true){
+        if(Math.round(Number(amount)*100)!==Math.round(customerTotal*100))throw Error("Checkout amount changed");
+        const mobile=await productCharge(pricing,user.id,Math.round(customerTotal*100)/100,{
+          breakdown:groups,cart_id:cart.id,discount_amount:discountAmount,coupon_code:couponCode,
+          delivery:address?.id||"pickup",address,customer:{name:address?.full_name,email:user.email,phone:address?.phone}
+        },cartItems,true);
+        if(mobile)return Response.json({success:true,data:mobile},{headers:corsHeaders});
+      }
       // Fetch all sellers in parallel (one DB round-trip instead of N sequential)
       let paystackSubaccounts: any[] = [];
       const subaccounts: any[] = [];
@@ -1121,6 +1130,15 @@ serve(async (req) => {
 
     console.log("🎯 Verifying payment:", reference);
 
+    if(String(reference).startsWith("tc-")){
+      const client=createClient(Deno.env.get("SUPABASE_URL")!,Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      const {data:{user}}=await client.auth.getUser((req.headers.get("authorization")||"").replace(/^Bearer /i,""));
+      if(!user)throw Error("Authentication required");
+      const paymentInfo=await orderReceipt(client,reference.slice(3),user.id);
+      const {data:orders}=await client.from("express_orders").select("*").eq("payment_reference",reference).eq("user_id",user.id).throwOnError();
+      if(!orders?.length)throw Error("Order unavailable");
+      return Response.json({success:true,data:{orders,paymentInfo}},{headers:corsHeaders});
+    }
     // Verify payment with Paystack
     const paystackResponse = await fetch(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,

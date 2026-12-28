@@ -529,8 +529,9 @@ export function ServiceDetail({ route, navigation: nav }) {
                       <T>
                         After confirmation, pay Tagit a separate booking fee.
                         This does not reduce the service price. Pay the provider
-                        directly after the job, including any travel charge.
-                        Provider cancellation triggers a fee refund.
+                        directly after the job, including any travel charge. If
+                        the provider cancels, Tagit processes a refund. Mobile
+                        Money refunds may require manual review.
                       </T>
                     )}
                     {!feeOnly && !byQuote && (

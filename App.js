@@ -1,4 +1,5 @@
 import "react-native-gesture-handler";
+import {MobileCheckout} from "./src/services/MobileCheckout";
 import {Nearby,BusinessMap} from "./src/maps/Location";
 import {Rider} from "./src/maps/Trip";
 import {
@@ -1697,6 +1698,7 @@ export default function App({ serviceId } = {}) {
               <AuthProvider>
               <PaystackVerificationWatcher />
               <ToastProvider>
+                <MobileCheckout />
                 <CartProvider>
                   <ShopProvider>
                     <FeedPersonalizationBoot />

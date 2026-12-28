@@ -1,3 +1,4 @@
+import { directCheckout } from "../services/MobileCheckout";
 import React, { useState, useEffect, useRef } from "react";
 import {
   View,
@@ -637,6 +638,11 @@ export const StoreRegistrationScreen = ({ navigation, route }) => {
         }
       }
 
+      const mobile=await directCheckout("store_registration");
+      if(mobile){
+        // The service function confirms the charge and records registration before resolving.
+        return await completeRegistration(null,{...registrationData,avatarUrl});
+      }
       const reference = generatePaymentReference(user.id);
       const init = await callEdgeFunction("payment", {
         action: "initialize-store-registration",
@@ -1174,7 +1180,7 @@ export const StoreRegistrationScreen = ({ navigation, route }) => {
           </Text>
         ) : (
           <Text style={styles.payNote}>
-            You'll be redirected to Paystack to complete a secure payment of
+            Complete a secure payment of
             GH₵{registrationFee}. Your store is created right away — you can go
             live whenever you're ready.
           </Text>
