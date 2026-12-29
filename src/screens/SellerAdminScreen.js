@@ -4,6 +4,7 @@ import React, {
   useEffect,
   useState,
   useCallback,
+  useDeferredValue,
   useMemo,
   useRef,
 } from "react";
@@ -11,6 +12,7 @@ import {
   View,
   Text,
   ScrollView,
+  FlatList,
   StyleSheet,
   Image,
   Pressable,
@@ -33,6 +35,7 @@ import { dimensionSuffix, isProductPreview } from "../utils/productPreview";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import { ProductDraftProgress } from "../components/ProductDraftProgress";
+import { ProductMediaGallery } from "../components/ProductMediaGallery";
 import { ProductPhotoCropper } from "../components/ProductPhotoCropper";
 // expo-file-system v57 deprecated createUploadTask on the main entry (it now
 // throws). The working implementation lives in the legacy subpath, which is
@@ -373,6 +376,206 @@ true;
 // its connect modal and the sync button (all code paths remain wired up).
 const FEATURE_WHATSAPP_CATALOG = false;
 
+const formatPrice = (v) => `GH₵${Number(v || 0).toLocaleString()}`;
+
+// Currently active flash sale for a product, if any. "Active" means the
+// flag is on AND we're inside the sale's time window.
+const getCatalogFlashSale = (p) => {
+  const now = new Date().toISOString();
+  return (
+    (Array.isArray(p?.flash_sale) ? p.flash_sale : []).find(
+      (fs) =>
+        fs.is_active &&
+        (!fs.start_time || fs.start_time <= now) &&
+        fs.end_time > now,
+    ) || null
+  );
+};
+
+const getFlashDiscountPct = (fs) =>
+  fs.discount_percentage ||
+  (Number(fs.original_price) > 0
+    ? Math.round(
+        ((fs.original_price - fs.flash_price) / fs.original_price) * 100,
+      )
+    : 0);
+
+const CatalogProductRow = React.memo(function CatalogProductRow({
+  item, mode, width, catalogCardWidth, isDesktop, accent, styles, themeColors, select,
+}) {
+  // ── Redesigned catalog product card (grid mode) ──────────────────────────
+  const renderCatalogGridCard = (p) => {
+    const flashSale = getCatalogFlashSale(p);
+    const statusColor = CATALOG_STATUS_COLORS[p.status] || "#6B7280";
+    return (
+      <Pressable
+        key={p.id}
+        style={({ pressed }) => [
+          styles.catalogCard,
+          { width: catalogCardWidth, flexGrow: 1 },
+          isDesktop && styles.catalogCardWide,
+          pressed && { opacity: 0.85 },
+        ]}
+        onPress={() => {
+          select(p);
+        }}
+      >
+        <View style={styles.catalogCardMedia}>
+          {p.thumbnail ? (
+            <Image
+              source={{ uri: p.thumbnail }}
+              style={styles.catalogCardImage}
+            />
+          ) : (
+            <View
+              style={[
+                styles.catalogCardImage,
+                styles.catalogCardImagePlaceholder,
+              ]}
+            >
+              <Ionicons name="cube" size={28} color="#fff" />
+            </View>
+          )}
+          <View
+            style={[styles.catalogStatusPill, { backgroundColor: statusColor }]}
+          >
+            <Text style={styles.catalogStatusPillText}>{p.status}</Text>
+          </View>
+          {flashSale && (
+            <View style={styles.catalogFlashPill}>
+              <Ionicons name="flash" size={9} color="#fff" />
+              <Text style={styles.catalogFlashPillText}>
+                -{getFlashDiscountPct(flashSale)}%
+              </Text>
+            </View>
+          )}
+        </View>
+        <View style={styles.catalogCardBody}>
+          <Text style={styles.catalogCardCategory} numberOfLines={1}>
+            {p.category || "Uncategorized"}
+          </Text>
+          <Text style={styles.catalogCardTitle} numberOfLines={2}>
+            {p.title}
+          </Text>
+          <View style={styles.catalogCardPriceRow}>
+            <Text style={[styles.catalogCardPrice, { color: accent }]}>
+              {formatPrice(flashSale ? flashSale.flash_price : p.price)}
+            </Text>
+            {flashSale &&
+            Number(flashSale.original_price) > Number(flashSale.flash_price) ? (
+              <Text style={styles.catalogCardOriginal}>
+                {formatPrice(flashSale.original_price)}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.catalogCardMetaRow}>
+            <View style={styles.catalogCardMeta}>
+              <Ionicons
+                name="trending-up"
+                size={11}
+                color={themeColors.muted}
+              />
+              <Text style={styles.catalogCardMetaText}>
+                {p.sold_count || 0} sold
+              </Text>
+            </View>
+            <Text style={styles.catalogCardMetaText}>
+              {p.is_preorder ? "Preorder" : `${p.quantity || 0} in stock`}
+            </Text>
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  // ── Redesigned catalog product row (list mode) ───────────────────────────
+  const renderCatalogListRow = (p) => {
+    const flashSale = getCatalogFlashSale(p);
+    const statusColor = CATALOG_STATUS_COLORS[p.status] || "#6B7280";
+    return (
+      <Pressable
+        key={p.id}
+        style={({ pressed }) => [
+          styles.catalogListCard,
+          pressed && { opacity: 0.85 },
+        ]}
+        onPress={() => {
+          select(p);
+        }}
+      >
+        {p.thumbnail ? (
+          <Image
+            source={{ uri: p.thumbnail }}
+            style={styles.catalogListThumb}
+          />
+        ) : (
+          <View
+            style={[
+              styles.catalogListThumb,
+              styles.catalogCardImagePlaceholder,
+            ]}
+          >
+            <Ionicons name="cube" size={22} color="#fff" />
+          </View>
+        )}
+        <View style={styles.catalogListBody}>
+          <View style={styles.catalogListTopRow}>
+            <Text style={styles.catalogCardCategory} numberOfLines={1}>
+              {p.category || "Uncategorized"}
+            </Text>
+            <View
+              style={[
+                styles.catalogStatusPillInline,
+                { backgroundColor: statusColor },
+              ]}
+            >
+              <Text style={styles.catalogStatusPillText}>{p.status}</Text>
+            </View>
+          </View>
+          <Text style={styles.catalogCardTitle} numberOfLines={2}>
+            {p.title}
+          </Text>
+          <View style={styles.catalogCardPriceRow}>
+            <Text style={[styles.catalogCardPrice, { color: accent }]}>
+              {formatPrice(flashSale ? flashSale.flash_price : p.price)}
+            </Text>
+            {flashSale && (
+              <View style={styles.catalogFlashPillInline}>
+                <Ionicons name="flash" size={9} color="#fff" />
+                <Text style={styles.catalogFlashPillText}>
+                  -{getFlashDiscountPct(flashSale)}%
+                </Text>
+              </View>
+            )}
+          </View>
+          <View style={styles.catalogCardMeta}>
+            <Ionicons name="trending-up" size={11} color={themeColors.muted} />
+            <Text style={styles.catalogCardMetaText}>
+              {p.sold_count || 0} sold ·{" "}
+              {p.is_preorder ? "Preorder" : `${p.quantity || 0} in stock`}
+            </Text>
+          </View>
+        </View>
+        <Ionicons
+          name="chevron-forward"
+          size={16}
+          color={themeColors.muted}
+          style={styles.catalogListChevron}
+        />
+      </Pressable>
+    );
+  };
+
+  // ── Catalog tab ─────────────────────────────────────────────────────────
+  return (
+    <View style={{ width, alignSelf: "center", marginBottom: 12 }}>
+      {mode === "grid"
+        ? <View style={styles.catalogGrid}>{item.map(renderCatalogGridCard)}</View>
+        : renderCatalogListRow(item[0])}
+    </View>
+  );
+});
+
 export const SellerAdminScreen = ({ navigation, route }) => {
   const insets = useSafeAreaInsets();
   const nav = useNavigation();
@@ -383,7 +586,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     setTheme: setThemeMode,
     colors: themeColors,
   } = useTheme();
-  const styles = useAppStyles((c) => buildSellerAdminStyles(c));
+  const styles = useAppStyles(buildSellerAdminStyles);
   const drawerAnim = useRef(new Animated.Value(0)).current;
   const {
     width: viewportWidth,
@@ -429,6 +632,10 @@ export const SellerAdminScreen = ({ navigation, route }) => {
 
   const theme = getTheme(seller?.theme_color) || getTheme(themeColors.primary);
   const accent = (theme && theme.accent) || themeColors.accent;
+  const productButtonInk = /^#[0-9a-f]{6}$/i.test(accent) &&
+    [0.299, 0.587, 0.114].reduce((sum, weight, i) =>
+      sum + weight * parseInt(accent.slice(1 + 2*i, 3 + 2*i),16),0) > 145
+    ? "#08131a" : "#fff";
 
   // ── Bottom tab bar auto-hide (direction-aware) ────────────────────────────
   // Same convention as Home/Feed/Cart: swipe up hides the bottom bar, swipe
@@ -722,7 +929,13 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       (!!pendingVideo && pendingVideo.status === "compressing"),
     [imageCompression, imageUris, pendingVideo, pickingProductPhoto, videoCompression, videoUri],
   );
-  const continueDisabled = submitting || autoCreateBusy || isMediaCompressionActive;
+  const mediaPhotos = [
+    ...existingImageUrls.map(uri => ({ key: uri, uri, existing: true })),
+    ...imageUris.map(key => ({ key, uri: imageCompression[key]?.uri || key })),
+  ];
+  const mediaBlocked = submitting || autoCreateBusy || isMediaCompressionActive || !!removingImageUrl;
+  const continueDisabled = mediaBlocked || (productFormStep === 1 && !mediaPhotos.length);
+  const lastActivity = agentActivity.at(-1);
   // Per-video popup menu (kebab) — holds the reel being acted on.
   const [cardMenu, setCardMenu] = useState(null); // reel object or null
   const [deleteConfirmProduct, setDeleteConfirmProduct] = useState(null); // product awaiting delete confirmation
@@ -787,13 +1000,14 @@ export const SellerAdminScreen = ({ navigation, route }) => {
 
   const fetchSellerId = useCallback(async () => {
     if (!supabase || !user) return null;
-    const { data: existing } = await supabase
+    const { data: existing, error } = await supabase
       .from("express_sellers")
       .select(
-        "id, name, theme_color, avatar, badges, store_description, payment_account, account_verified, is_active, enterprise_enabled",
+        "id, name, theme_color, avatar, cover_image, badges, store_description, payment_account, account_verified, is_active, enterprise_enabled",
       )
       .eq("user_id", user.id)
       .maybeSingle();
+    if (error) throw error;
     if (existing) return existing;
     const baseName =
       customerProfile?.full_name || user.email?.split("@")[0] || "Seller";
@@ -811,11 +1025,16 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     return created.data.seller;
   }, [user, customerProfile]);
 
+  const loadVersion = useRef(0);
   const loadData = useCallback(async () => {
+    const version = ++loadVersion.current;
+    const stale = () => version !== loadVersion.current;
     if (!supabase || !user) return;
     setStatusesLoading(true);
+    setReelsLoading(true);
     try {
       const s = await fetchSellerId();
+      if (stale()) return;
       if (!s) {
         setLoading(false);
         return;
@@ -825,24 +1044,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       setIsLive(Boolean(s.is_active));
       setControlsExpanded(!s.is_active);
 
-      try {
-        const [{ count: fc }, { count: ingc }] = await Promise.all([
-          supabase
-            .from("express_follows")
-            .select("*", { count: "exact", head: true })
-            .eq("seller_id", s.id),
-          supabase
-            .from("express_follows")
-            .select("*", { count: "exact", head: true })
-            .eq("user_id", user.id),
-        ]);
-        setFollowerCount(fc || 0);
-        setFollowingCount(ingc || 0);
-      } catch (e) {
-        console.warn("follow counts failed", e);
-      }
-
-      const [catRes, prodRes, ordRes, statusRes] = await Promise.all([
+      const catalog = Promise.all([
         supabase.from("express_categories").select("id,name,icon,color"),
         supabase
           .from("express_products")
@@ -851,6 +1053,15 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           )
           .eq("seller_id", s.id)
           .order("created_at", { ascending: false }),
+      ]).then(([catRes, prodRes]) => {
+        if (stale()) return;
+        if (catRes.error) throw catRes.error;
+        if (prodRes.error) throw prodRes.error;
+        setCategories(catRes.data?.length ? catRes.data : DEFAULT_CATEGORIES);
+        setProducts(prodRes.data || []);
+        setLoading(false);
+      });
+      const activity = Promise.all([
         supabase
           .from("express_orders")
           .select(
@@ -866,52 +1077,80 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           )
           .eq("seller_id", s.id)
           .order("created_at", { ascending: false }),
-      ]);
-
-      if (catRes.error) throw catRes.error;
-      if (prodRes.error) throw prodRes.error;
-      if (ordRes.error) throw ordRes.error;
-      if (statusRes.error) throw statusRes.error;
-
-      setCategories(catRes.data?.length ? catRes.data : DEFAULT_CATEGORIES);
-      setProducts(prodRes.data || []);
-      setOrders(ordRes.data || []);
-      setStatuses(statusRes.data || []);
-
-      // ── Load this seller's reels (stored on Cloudflare R2) ────────────────
-      try {
-        const { data: reelData, error: reelErr } = await supabase
-          .from("reels")
-          .select("*")
-          .eq("seller_id", s.id)
-          .order("created_at", { ascending: false });
-        if (reelErr) throw reelErr;
-        setReels(reelData || []);
-      } catch (re) {
-        console.warn("reels load failed", re);
-      }
-
-      // ── Load WhatsApp catalog connection (owner RLS) ──────────────────────
-      try {
-        const { data: wa, error: waErr } = await supabase
-          .from("seller_meta_connections")
-          .select("catalog_name, last_synced_at")
-          .eq("seller_id", s.id)
-          .maybeSingle();
-        if (waErr) throw waErr;
-        setWaConnected(Boolean(wa));
-        setWaCatalogName(wa?.catalog_name || null);
-        setWaLastSynced(wa?.last_synced_at || null);
-      } catch (we) {
-        console.warn("whatsapp connection load failed", we);
-      }
+      ]).then(([ordRes, statusRes]) => {
+        if (stale()) return;
+        if (ordRes.error) throw ordRes.error;
+        if (statusRes.error) throw statusRes.error;
+        setOrders(ordRes.data || []);
+        setStatuses(statusRes.data || []);
+        setStatusesLoading(false);
+      });
+      const followers = (async () => {
+        try {
+          const [{ count: fc }, { count: ingc }] = await Promise.all([
+            supabase
+              .from("express_follows")
+              .select("*", { count: "exact", head: true })
+              .eq("seller_id", s.id),
+            supabase
+              .from("express_follows")
+              .select("*", { count: "exact", head: true })
+              .eq("user_id", user.id),
+          ]);
+          if (stale()) return;
+          setFollowerCount(fc || 0);
+          setFollowingCount(ingc || 0);
+        } catch (e) {
+          console.warn("follow counts failed", e);
+        }
+      })();
+      const reelLoad = (async () => {
+        // ── Load this seller's reels (stored on Cloudflare R2) ────────────────
+        try {
+          const { data: reelData, error: reelErr } = await supabase
+            .from("reels")
+            .select("*")
+            .eq("seller_id", s.id)
+            .order("created_at", { ascending: false });
+          if (reelErr) throw reelErr;
+          if (stale()) return;
+          setReels(reelData || []);
+        } catch (re) {
+          console.warn("reels load failed", re);
+        } finally {
+          if (!stale()) setReelsLoading(false);
+        }
+      })();
+      const connection = (async () => {
+        if (!FEATURE_WHATSAPP_CATALOG) return;
+        // ── Load WhatsApp catalog connection (owner RLS) ──────────────────────
+        try {
+          const { data: wa, error: waErr } = await supabase
+            .from("seller_meta_connections")
+            .select("catalog_name, last_synced_at")
+            .eq("seller_id", s.id)
+            .maybeSingle();
+          if (waErr) throw waErr;
+          if (stale()) return;
+          setWaConnected(Boolean(wa));
+          setWaCatalogName(wa?.catalog_name || null);
+          setWaLastSynced(wa?.last_synced_at || null);
+        } catch (we) {
+          console.warn("whatsapp connection load failed", we);
+        }
+      })();
+      await Promise.all([catalog, activity, followers, reelLoad, connection]);
     } catch (err) {
+      if (stale()) return;
       console.error("SellerAdmin load error:", err);
       toast.error("Failed to load", err.message || "Please try again");
     } finally {
-      setStatusesLoading(false);
-      setLoading(false);
-      setRefreshing(false);
+      if (!stale()) {
+        setStatusesLoading(false);
+        setReelsLoading(false);
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [supabase, user, fetchSellerId, toast]);
 
@@ -1155,9 +1394,12 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   );
 
   useEffect(() => {
-    loadData();
+    if (navigation.isFocused()) loadData();
     const unsubscribe = navigation.addListener("focus", loadData);
-    return unsubscribe;
+    return () => {
+      ++loadVersion.current;
+      unsubscribe();
+    };
   }, [loadData, navigation]);
 
   // ── CRUD helpers ────────────────────────────────────────────────────────
@@ -2871,6 +3113,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   };
 
   // ── Derived data ────────────────────────────────────────────────────────
+  const deferredQuery = useDeferredValue(searchQuery);
   const filteredProducts = useMemo(() => {
     let filtered = products;
     if (productFilter !== "all")
@@ -2879,8 +3122,8 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       filtered = filtered.filter((p) =>
         selectedCategories.includes(p.category),
       );
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+    if (deferredQuery.trim()) {
+      const q = deferredQuery.toLowerCase().trim();
       filtered = filtered.filter(
         (p) =>
           p.title?.toLowerCase().includes(q) ||
@@ -2899,16 +3142,22 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     else if (sortBy === "alpha")
       filtered = [...filtered].sort((a, b) => a.title.localeCompare(b.title));
     return filtered;
-  }, [products, productFilter, selectedCategories, searchQuery, sortBy]);
+  }, [products, productFilter, selectedCategories, deferredQuery, sortBy]);
 
-  const inventorySummary = useMemo(
-    () =>
-      ["active", "pending", "draft", "rejected"].map((status) => ({
-        status,
-        total: products.filter((p) => p.status === status).length,
-      })),
-    [products],
-  );
+  const inventorySummary = useMemo(() => {
+    const counts = { all: products.length };
+    for (const { status } of products) counts[status] = (counts[status] || 0) + 1;
+    return counts;
+  }, [products]);
+
+  const catalogRows = useMemo(() => {
+    if (activeTab !== "catalog" || loading) return [];
+    const columns = catalogViewMode === "grid" ? catalogGridColumns : 1;
+    const rows = [];
+    for (let i = 0; i < filteredProducts.length; i += columns)
+      rows.push(filteredProducts.slice(i, i + columns));
+    return rows;
+  }, [activeTab, loading, catalogViewMode, catalogGridColumns, filteredProducts]);
 
   const activeFlashSales = useMemo(() => {
     const now = new Date().toISOString();
@@ -2985,30 +3234,9 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   const sellerName =
     seller?.name || customerProfile?.full_name || user?.email || "Seller";
   const avatarUri = seller?.avatar || customerProfile?.avatar_url;
-
-  const formatPrice = (v) => `GH₵${Number(v || 0).toLocaleString()}`;
-
-  // Currently active flash sale for a product, if any. "Active" means the
-  // flag is on AND we're inside the sale's time window.
-  const getCatalogFlashSale = useCallback((p) => {
-    const now = new Date().toISOString();
-    return (
-      (Array.isArray(p?.flash_sale) ? p.flash_sale : []).find(
-        (fs) =>
-          fs.is_active &&
-          (!fs.start_time || fs.start_time <= now) &&
-          fs.end_time > now,
-      ) || null
-    );
-  }, []);
-
-  const getFlashDiscountPct = (fs) =>
-    fs.discount_percentage ||
-    (Number(fs.original_price) > 0
-      ? Math.round(
-          ((fs.original_price - fs.flash_price) / fs.original_price) * 100,
-        )
-      : 0);
+  const [failedCover, setFailedCover] = useState(null);
+  const coverUri = seller?.cover_image && seller.cover_image !== failedCover
+    ? seller.cover_image : avatarUri;
 
   const activeSortLabel =
     SORT_OPTIONS.find((o) => o.key === sortBy)?.label || "Sort";
@@ -3021,172 +3249,26 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         : [...prev, name],
     );
 
-  // ── Redesigned catalog product card (grid mode) ──────────────────────────
-  const renderCatalogGridCard = (p) => {
-    const flashSale = getCatalogFlashSale(p);
-    const statusColor = CATALOG_STATUS_COLORS[p.status] || "#6B7280";
-    return (
-      <Pressable
-        key={p.id}
-        style={({ pressed }) => [
-          styles.catalogCard,
-          { width: catalogCardWidth, flexGrow: 1 },
-          isDesktop && styles.catalogCardWide,
-          pressed && { opacity: 0.85 },
-        ]}
-        onPress={() => {
-          setSelectedProduct(p);
-          setActionSheetVisible(true);
-        }}
-      >
-        <View style={styles.catalogCardMedia}>
-          {p.thumbnail ? (
-            <Image
-              source={{ uri: p.thumbnail }}
-              style={styles.catalogCardImage}
-            />
-          ) : (
-            <View
-              style={[
-                styles.catalogCardImage,
-                styles.catalogCardImagePlaceholder,
-              ]}
-            >
-              <Ionicons name="cube" size={28} color="#fff" />
-            </View>
-          )}
-          <View
-            style={[styles.catalogStatusPill, { backgroundColor: statusColor }]}
-          >
-            <Text style={styles.catalogStatusPillText}>{p.status}</Text>
-          </View>
-          {flashSale && (
-            <View style={styles.catalogFlashPill}>
-              <Ionicons name="flash" size={9} color="#fff" />
-              <Text style={styles.catalogFlashPillText}>
-                -{getFlashDiscountPct(flashSale)}%
-              </Text>
-            </View>
-          )}
-        </View>
-        <View style={styles.catalogCardBody}>
-          <Text style={styles.catalogCardCategory} numberOfLines={1}>
-            {p.category || "Uncategorized"}
-          </Text>
-          <Text style={styles.catalogCardTitle} numberOfLines={2}>
-            {p.title}
-          </Text>
-          <View style={styles.catalogCardPriceRow}>
-            <Text style={[styles.catalogCardPrice, { color: accent }]}>
-              {formatPrice(flashSale ? flashSale.flash_price : p.price)}
-            </Text>
-            {flashSale &&
-            Number(flashSale.original_price) > Number(flashSale.flash_price) ? (
-              <Text style={styles.catalogCardOriginal}>
-                {formatPrice(flashSale.original_price)}
-              </Text>
-            ) : null}
-          </View>
-          <View style={styles.catalogCardMetaRow}>
-            <View style={styles.catalogCardMeta}>
-              <Ionicons
-                name="trending-up"
-                size={11}
-                color={themeColors.muted}
-              />
-              <Text style={styles.catalogCardMetaText}>
-                {p.sold_count || 0} sold
-              </Text>
-            </View>
-            <Text style={styles.catalogCardMetaText}>
-              {p.is_preorder ? "Preorder" : `${p.quantity || 0} in stock`}
-            </Text>
-          </View>
-        </View>
-      </Pressable>
-    );
-  };
+  const selectCatalogProduct = useCallback(product => {
+    setSelectedProduct(product);
+    setActionSheetVisible(true);
+  }, []);
 
-  // ── Redesigned catalog product row (list mode) ───────────────────────────
-  const renderCatalogListRow = (p) => {
-    const flashSale = getCatalogFlashSale(p);
-    const statusColor = CATALOG_STATUS_COLORS[p.status] || "#6B7280";
-    return (
-      <Pressable
-        key={p.id}
-        style={({ pressed }) => [
-          styles.catalogListCard,
-          pressed && { opacity: 0.85 },
-        ]}
-        onPress={() => {
-          setSelectedProduct(p);
-          setActionSheetVisible(true);
-        }}
-      >
-        {p.thumbnail ? (
-          <Image
-            source={{ uri: p.thumbnail }}
-            style={styles.catalogListThumb}
-          />
-        ) : (
-          <View
-            style={[
-              styles.catalogListThumb,
-              styles.catalogCardImagePlaceholder,
-            ]}
-          >
-            <Ionicons name="cube" size={22} color="#fff" />
-          </View>
-        )}
-        <View style={styles.catalogListBody}>
-          <View style={styles.catalogListTopRow}>
-            <Text style={styles.catalogCardCategory} numberOfLines={1}>
-              {p.category || "Uncategorized"}
-            </Text>
-            <View
-              style={[
-                styles.catalogStatusPillInline,
-                { backgroundColor: statusColor },
-              ]}
-            >
-              <Text style={styles.catalogStatusPillText}>{p.status}</Text>
-            </View>
-          </View>
-          <Text style={styles.catalogCardTitle} numberOfLines={2}>
-            {p.title}
-          </Text>
-          <View style={styles.catalogCardPriceRow}>
-            <Text style={[styles.catalogCardPrice, { color: accent }]}>
-              {formatPrice(flashSale ? flashSale.flash_price : p.price)}
-            </Text>
-            {flashSale && (
-              <View style={styles.catalogFlashPillInline}>
-                <Ionicons name="flash" size={9} color="#fff" />
-                <Text style={styles.catalogFlashPillText}>
-                  -{getFlashDiscountPct(flashSale)}%
-                </Text>
-              </View>
-            )}
-          </View>
-          <View style={styles.catalogCardMeta}>
-            <Ionicons name="trending-up" size={11} color={themeColors.muted} />
-            <Text style={styles.catalogCardMetaText}>
-              {p.sold_count || 0} sold ·{" "}
-              {p.is_preorder ? "Preorder" : `${p.quantity || 0} in stock`}
-            </Text>
-          </View>
-        </View>
-        <Ionicons
-          name="chevron-forward"
-          size={16}
-          color={themeColors.muted}
-          style={styles.catalogListChevron}
-        />
-      </Pressable>
-    );
-  };
+  const renderProductRow = useCallback(({ item }) => (
+    <CatalogProductRow
+      item={item}
+      mode={catalogViewMode}
+      width={catalogContentWidth}
+      catalogCardWidth={catalogCardWidth}
+      isDesktop={isDesktop}
+      accent={accent}
+      styles={styles}
+      themeColors={themeColors}
+      select={selectCatalogProduct}
+    />
+  ), [catalogViewMode, catalogContentWidth, catalogCardWidth, isDesktop, accent,
+    styles, themeColors, selectCatalogProduct]);
 
-  // ── Catalog tab ─────────────────────────────────────────────────────────
   const renderCatalog = () => (
     <View
       style={[
@@ -3197,46 +3279,6 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         },
       ]}
     >
-      <View style={styles.sectionHeaderRow}>
-        <Text style={styles.sectionTitle}>Store Catalog</Text>
-        <TouchableOpacity
-          style={[styles.primaryButton, { backgroundColor: accent }]}
-          onPress={openCreateModal}
-        >
-          <Ionicons name="add-circle-outline" size={18} color="#fff" />
-          <Text style={styles.primaryButtonText}>Add product</Text>
-        </TouchableOpacity>
-      </View>
-
-      <TouchableOpacity style={{paddingVertical:14}} disabled={!sellerId} onPress={()=>nav.navigate("BusinessMap",{sellerId})}>
-        <Text style={{color:accent,fontWeight:"700"}}>Business location, pickup and delivery rates →</Text>
-      </TouchableOpacity>
-      <View style={[styles.sectionHeaderRow, { marginBottom: 12 }]}>
-        <TouchableOpacity style={[styles.primaryButton, { backgroundColor: accent }]} onPress={() => nav.navigate("ServiceStudio", { create: true })}>
-          <Ionicons name="briefcase-outline" size={18} color="#fff" />
-          <Text style={styles.primaryButtonText}>Offer a service</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => nav.navigate("Bookings", { provider: true })}>
-          <Text style={{ color: accent, fontWeight: "700" }}>Bookings & quotes</Text>
-        </TouchableOpacity>
-      </View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.chipRow}
-      >
-        {inventorySummary.map(({ status, total }) => (
-          <View key={status} style={styles.summaryChip}>
-            <Text style={styles.summaryChipLabel}>{status}</Text>
-            <Text style={styles.summaryChipValue}>{total}</Text>
-          </View>
-        ))}
-        <View style={styles.summaryChip}>
-          <Text style={styles.summaryChipLabel}>Categories</Text>
-          <Text style={styles.summaryChipValue}>{categories.length}</Text>
-        </View>
-      </ScrollView>
-
       {activeFlashSales.length > 0 && (
         <View style={styles.flashBanner}>
           <View style={styles.flashBannerHead}>
@@ -3301,62 +3343,37 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         </View>
       )}
 
-      <View style={styles.searchBox}>
-        <Ionicons name="search" size={18} color={themeColors.muted} />
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search products..."
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          placeholderTextColor={themeColors.muted}
-        />
-        {searchQuery ? (
-          <Pressable onPress={() => setSearchQuery("")}>
-            <Ionicons name="close-circle" size={18} color={themeColors.muted} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.chipRow}
-      >
-        <Pressable
-          style={[
-            styles.filterChip,
-            productFilter === "all" && styles.filterChipActive,
-          ]}
-          onPress={() => setProductFilter("all")}
-        >
-          <Text
-            style={[
-              styles.filterChipText,
-              productFilter === "all" && styles.filterChipTextActive,
-            ]}
-          >
-            All
-          </Text>
+      <View style={{flexDirection:"row", gap:10, marginBottom:12}}>
+        <View style={[styles.searchBox,{flex:1,marginBottom:0,paddingVertical:0}]}>
+          <Ionicons name="search-outline" size={19} color={themeColors.muted} />
+          <TextInput style={styles.searchInput} placeholder="Search products"
+            value={searchQuery} onChangeText={setSearchQuery}
+            placeholderTextColor={themeColors.muted} />
+          {!!searchQuery && (
+            <Pressable accessibilityLabel="Clear search" hitSlop={8} onPress={() => setSearchQuery("")}>
+              <Ionicons name="close-circle" size={18} color={themeColors.muted} />
+            </Pressable>
+          )}
+        </View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Add product" onPress={openCreateModal}
+          style={[styles.newProduct,{backgroundColor:accent}]}>
+          <Ionicons name="add" size={20} color={productButtonInk}/>
+          <Text style={{fontWeight:"800",fontSize:13,color:productButtonInk}}>Product</Text>
         </Pressable>
-        {PRODUCT_FILTERS.slice(1).map((f) => (
-          <Pressable
-            key={f.key}
-            style={[
-              styles.filterChip,
-              productFilter === f.key && styles.filterChipActive,
-            ]}
-            onPress={() => setProductFilter(f.key)}
-          >
-            <Text
-              style={[
-                styles.filterChipText,
-                productFilter === f.key && styles.filterChipTextActive,
-              ]}
-            >
-              {f.label}
-            </Text>
-          </Pressable>
-        ))}
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow}>
+        {PRODUCT_FILTERS.map(({key,label}) => {
+          const selected = productFilter === key;
+          return (
+            <Pressable key={key} accessibilityRole="button" accessibilityState={{selected}}
+              style={[styles.filterChip,selected && styles.filterChipActive]}
+              onPress={() => setProductFilter(key)}>
+              <Text style={[styles.filterChipText,selected && styles.filterChipTextActive]}>
+                {label}  {inventorySummary[key] || 0}
+              </Text>
+            </Pressable>
+          );
+        })}
       </ScrollView>
 
       {/* Toolbar: Sort & Filter popup trigger + grid/list view switch */}
@@ -3365,7 +3382,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           style={styles.catalogSortButton}
           onPress={() => setSortModalVisible(true)}
         >
-          <Ionicons name="swap-vertical" size={16} color="#fff" />
+          <Ionicons name="swap-vertical" size={16} color={themeColors.dark} />
           <Text style={styles.catalogSortButtonText} numberOfLines={1}>
             {activeSortLabel}
           </Text>
@@ -3376,7 +3393,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
               </Text>
             </View>
           )}
-          <Ionicons name="chevron-down" size={14} color="#fff" />
+          <Ionicons name="chevron-down" size={14} color={themeColors.dark} />
         </Pressable>
         <View style={styles.catalogViewToggle}>
           <Pressable
@@ -3391,7 +3408,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             <Ionicons
               name="grid-outline"
               size={16}
-              color={catalogViewMode === "grid" ? "#fff" : themeColors.muted}
+              color={catalogViewMode === "grid" ? themeColors.light : themeColors.muted}
             />
           </Pressable>
           <Pressable
@@ -3406,7 +3423,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             <Ionicons
               name="list-outline"
               size={16}
-              color={catalogViewMode === "list" ? "#fff" : themeColors.muted}
+              color={catalogViewMode === "list" ? themeColors.light : themeColors.muted}
             />
           </Pressable>
         </View>
@@ -3444,15 +3461,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         )
       ) : filteredProducts.length === 0 ? (
         <Text style={styles.emptyNote}>No products found.</Text>
-      ) : catalogViewMode === "grid" ? (
-        <View style={styles.catalogGrid}>
-          {filteredProducts.map(renderCatalogGridCard)}
-        </View>
-      ) : (
-        <View style={styles.catalogList}>
-          {filteredProducts.map(renderCatalogListRow)}
-        </View>
-      )}
+      ) : null}
     </View>
   );
 
@@ -3540,7 +3549,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         ))}
       </ScrollView>
 
-      {loading ? (
+      {statusesLoading && !orders.length ? (
         <>
           {Array.from({ length: 3 }).map((_, i) => (
             <View key={`oph-${i}`} style={styles.orderSkeleton}>
@@ -5407,7 +5416,14 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           ]}
         />
       </View>
-      <ScrollView
+      <FlatList
+        data={catalogRows}
+        keyExtractor={row => row[0].id}
+        initialNumToRender={5}
+        maxToRenderPerBatch={5}
+        windowSize={7}
+        keyboardShouldPersistTaps="handled"
+        renderItem={renderProductRow}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         onScroll={handleDashboardScroll}
@@ -5429,70 +5445,42 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             colors={[accent]}
           />
         }
-      >
-        {/* ── Cover ──────────────────────────────────────────────────── */}
-        <View
-          style={[
-            styles.cover,
-            isLargeScreen && styles.coverLarge,
-            { paddingTop: insets.top },
-          ]}
-        >
-          {avatarUri ? (
-            <Image
-              source={{ uri: avatarUri }}
-              style={styles.coverImage}
-              resizeMode="cover"
-            />
-          ) : (
+        ListHeaderComponent={<View>
+          <View style={{height: insets.top + Math.min(236, Math.max(146, viewportWidth * 0.38)), backgroundColor:themeColors.gradientStart}}>
+            {coverUri && (
+              <Image
+                source={{uri:coverUri}}
+                resizeMode="cover"
+                accessibilityLabel="Store cover"
+                style={StyleSheet.absoluteFill}
+                onError={() => setFailedCover(coverUri)}
+              />
+            )}
             <LinearGradient
-              style={styles.coverImage}
-              colors={[themeColors.gradientStart, themeColors.gradientEnd]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
+              pointerEvents="none"
+              colors={["rgba(1,7,18,0.65)", "rgba(1,7,18,0.10)", "rgba(1,7,18,0.26)"]}
+              locations={[0,0.62,1]}
+              style={StyleSheet.absoluteFill}
             />
-          )}
-          <View style={styles.coverOverlay} />
-
-          {/* Floating top action row — menu / edit / search / refresh */}
-          <View style={[styles.topBar, { top: insets.top + 8 }]}>
-            <Pressable style={styles.topBarBtn} onPress={openMenu} hitSlop={10}>
-              <Ionicons name="menu-outline" size={24} color="#fff" />
+          <View style={[styles.storeBar,{paddingTop:insets.top + 6}]}>
+            <Pressable accessibilityLabel="Open menu" style={styles.topBarBtn} onPress={openMenu}>
+              <Ionicons name="menu-outline" size={23} color="#fff" />
             </Pressable>
+            <View style={{flex:1}} />
             <View style={styles.topBarRight}>
-              <Pressable
-                style={styles.topBarBtn}
-                onPress={() => nav.navigate("SellerProfile")}
-                hitSlop={10}
-              >
-                <Ionicons name="create-outline" size={20} color="#fff" />
-              </Pressable>
-              {/* Three-dots → quick dashboard refresh (pulls products, reels,
-                  orders and stats without leaving the screen). Previously this
-                  duplicated the hamburger menu. */}
-              <Pressable
-                style={styles.topBarBtn}
-                onPress={() => {
-                  setRefreshing(true);
-                  loadData();
-                }}
-                hitSlop={10}
-              >
-                <Ionicons name="refresh" size={20} color="#fff" />
-              </Pressable>
+              {[
+                ["camera-outline","Post a status",() => nav.navigate("StatusCreator")],
+                ["create-outline","Edit store",() => nav.navigate("SellerProfile")],
+                ["refresh","Refresh store",() => { setRefreshing(true); loadData(); }],
+              ].map(([icon,label,action]) => (
+                <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
+                  style={styles.topBarBtn} onPress={action}>
+                  <Ionicons name={icon} size={20} color="#fff"/>
+                </Pressable>
+              ))}
             </View>
           </View>
-
-          {/* Camera button (post a status — like "Share a note…") */}
-          <Pressable
-            style={styles.coverCameraBtn}
-            onPress={() => nav.navigate("StatusCreator")}
-            hitSlop={10}
-          >
-            <Ionicons name="camera-outline" size={20} color="#fff" />
-          </Pressable>
-        </View>
-
+          </View>
         {/* ── Profile sheet ──────────────────────────────────────────── */}
         <View
           style={[
@@ -5545,6 +5533,13 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                   />
                 </Pressable>
               </View>
+              <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
+                <View style={[styles.liveDot,{backgroundColor:isLive ? themeColors.success : themeColors.muted}]}/>
+                <Text style={{color:isLive ? themeColors.success : themeColors.muted,fontSize:12,fontWeight:"700"}}>
+                  {isLive ? "Open" : "Closed"}
+                </Text>
+                <Text numberOfLines={1} style={{flex:1,color:themeColors.muted,fontSize:12}}>·  {products.length} products  ·  {categories.length} categories</Text>
+              </View>
               <Text style={styles.statLine} numberOfLines={1}>
                 <Text style={styles.statBold}>
                   {formatCount(followerCount)}
@@ -5555,43 +5550,9 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                   {formatCount(followingCount)}
                 </Text>
                 {" following"}
-                <Text style={styles.statDot}>{" · "}</Text>
-                <Text style={styles.statBold}>{products.length}</Text>
-                {" products"}
+
               </Text>
             </View>
-          </View>
-
-          {/* Info line — mirrors "Digital creator · Self-Employed" */}
-          <View style={styles.infoRow}>
-            <Ionicons
-              name="storefront-outline"
-              size={15}
-              color={themeColors.dark}
-            />
-            <Text style={styles.infoText}>Store</Text>
-            <Text style={styles.infoDot}>{"·"}</Text>
-            <View
-              style={[
-                styles.liveDot,
-                {
-                  backgroundColor: isLive
-                    ? themeColors.success
-                    : themeColors.muted,
-                },
-              ]}
-            />
-            <Text
-              style={[
-                styles.infoText,
-                {
-                  color: isLive ? themeColors.success : themeColors.muted,
-                  fontWeight: "800",
-                },
-              ]}
-            >
-              {isLive ? "Open" : "Closed"}
-            </Text>
           </View>
 
           {/* Dormant-store banner — makes the not-live state obvious at a glance.
@@ -5798,22 +5759,19 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             </>
           )}
 
-          {/* Action buttons — Dashboard / Create */}
-          <View style={styles.actionRow}>
-            <Pressable
-              style={[styles.actionBtn, styles.actionBtnPrimary]}
-              onPress={() => setActiveTab("insights")}
-            >
-              <Ionicons name="bar-chart" size={20} color="#fff" />
-              <Text style={styles.actionBtnPrimaryText}>Dashboard</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.actionBtn, styles.actionBtnSecondary]}
-              onPress={openCreateModal}
-            >
-              <Ionicons name="add" size={22} color={themeColors.dark} />
-              <Text style={styles.actionBtnSecondaryText}>Create</Text>
-            </Pressable>
+          <View style={styles.storeTools}>
+            {[
+              ["bar-chart-outline","Dashboard",() => setActiveTab("insights")],
+              ["briefcase-outline","Services",() => nav.navigate("ServiceStudio",{create:false})],
+              ["calendar-outline","Bookings",() => nav.navigate("Bookings",{provider:true})],
+              ["location-outline","Delivery",() => nav.navigate("BusinessMap",{sellerId})],
+            ].map(([icon,label,action]) => (
+              <Pressable key={label} accessibilityRole="button" onPress={action}
+                disabled={label==="Delivery"&&!sellerId} style={styles.storeTool}>
+                <Ionicons name={icon} size={22} color={accent}/>
+                <Text style={styles.storeToolLabel}>{label}</Text>
+              </Pressable>
+            ))}
           </View>
         </View>
 
@@ -5870,8 +5828,8 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           {activeTab === "insights" && renderInsights()}
         </View>
 
-        <View style={{ height: 30 }} />
-      </ScrollView>
+        </View>}
+      />
 
       {/* Product create/edit modal */}
       <Modal
@@ -6331,103 +6289,34 @@ export const SellerAdminScreen = ({ navigation, route }) => {
 
             {productFormStep === 1 && (
               <>
+                <ProductMediaGallery
+                  photos={mediaPhotos}
+                  colors={themeColors}
+                  accent={accent}
+                  add={pickImage}
+                  busy={mediaBlocked}
+                  picking={pickingProductPhoto}
+                  remove={({key, existing}) => {
+                    setAgentActivity([]);
+                    if (existing) return handleRemoveExistingImage(key);
+                    setImageUris(prev => prev.filter(uri => uri !== key));
+                    setImageCompression(prev => {
+                      const next = { ...prev };
+                      delete next[key];
+                      return next;
+                    });
+                  }}
+                  promote={existingImageUrls.length ? null : index => {
+                    setImageUris(prev => [prev[index], ...prev.filter((_, i) => i !== index)]);
+                    setAgentActivity([]);
+                  }}
+                  create={generateProductFromImage}
+                  createDisabled={mediaBlocked || !mediaPhotos.length}
+                  notice={lastActivity?.status === "error"
+                    ? draftFailureMessage({ message: lastActivity.message })
+                    : ["failed", "cancelled", "done"].includes(lastActivity?.status) && lastActivity.message}
+                />
                 <View style={styles.card}>
-                  <View style={styles.cardTitleRow}>
-                    <Text style={styles.cardTitle}>Photos</Text>
-                    <Text style={styles.cardCounter}>
-                      {imageUris.length + existingImageUrls.length}/5
-                    </Text>
-                  </View>
-                  <View
-                    style={[
-                      styles.imageGrid,
-                      imageUris.length + existingImageUrls.length === 0 &&
-                        styles.requiredGroupEmpty,
-                    ]}
-                  >
-                    {existingImageUrls.map((u) => (
-                      <View key={u} style={styles.imageWrap}>
-                        <Image source={{ uri: u }} style={styles.imageThumb} />
-                        <Pressable
-                          style={styles.imageRemove}
-                          onPress={() => handleRemoveExistingImage(u)}
-                          disabled={!!removingImageUrl}
-                        >
-                          <Ionicons
-                            name="close-circle"
-                            size={20}
-                            color="#EF4444"
-                          />
-                        </Pressable>
-                      </View>
-                    ))}
-                    {imageUris.map((u) => (
-                      <View key={u} style={styles.imageWrap}>
-                        <Image source={{ uri: imageCompression[u]?.uri || u }} style={styles.imageThumb} />
-                        <Pressable
-                          style={styles.imageRemove}
-                          onPress={() =>
-                            (() => {
-                              setImageUris((prev) =>
-                                prev.filter((x) => x !== u),
-                              );
-                              setImageCompression((prev) => {
-                                const next = { ...prev };
-                                delete next[u];
-                                return next;
-                              });
-                            })()
-                          }
-                        >
-                          <Ionicons
-                            name="close-circle"
-                            size={20}
-                            color="#EF4444"
-                          />
-                        </Pressable>
-                        <Text style={styles.imageSizeText}>
-                          {imageCompression[u]?.originalSize
-                            ? `${formatBytes(imageCompression[u].originalSize)} -> ${formatBytes(imageCompression[u].compressedSize)}`
-                            : ""}
-                        </Text>
-                      </View>
-                    ))}
-                    {imageUris.length + existingImageUrls.length < 5 && (
-                      <Pressable
-                        style={styles.imageAdd}
-                        onPress={pickImage}
-                        disabled={pickingProductPhoto}
-                      >
-                        {pickingProductPhoto ? (
-                          <ActivityIndicator color={accent} />
-                        ) : (
-                          <Ionicons name="camera-outline" size={26} color={accent} />
-                        )}
-                        <Text style={[styles.imageAddText, { color: accent }]}>
-                          {pickingProductPhoto ? "Preparing…" : "Add photos"}
-                        </Text>
-                      </Pressable>
-                    )}
-                  </View>
-                  <Text style={styles.hintText}>
-                    Select photos together and adjust each square crop.
-                    The first photo becomes the cover image.
-                  </Text>
-                </View>
-
-                {["error", "failed", "cancelled", "done"].includes(agentActivity.at(-1)?.status) && !generatingProduct && (
-                  <View style={styles.agentActivityPanel}>
-                    <Text style={styles.hintText}>{agentActivity.at(-1)?.status === "error"
-                      ? draftFailureMessage({ message: agentActivity.at(-1)?.message })
-                      : agentActivity.at(-1)?.message}</Text>
-                  </View>
-                )}
-
-                <View style={styles.card}>
-                  <View style={styles.cardTitleRow}>
-                    <Text style={styles.cardTitle}>Video</Text>
-                    <Text style={styles.cardCounter}>Optional · max 30 MB</Text>
-                  </View>
                   <View style={styles.videoGrid}>
                     {existingVideoUrl || videoUri ? (
                       <View style={styles.videoItem}>
@@ -6503,22 +6392,13 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                         onPress={pickVideo}
                         disabled={uploadingVideo}
                       >
-                        {uploadingVideo ? (
-                          <ActivityIndicator size="small" color={accent} />
-                        ) : (
-                          <>
-                            <Ionicons
-                              name="videocam-outline"
-                              size={26}
-                              color={accent}
-                            />
-                            <Text
-                              style={[styles.imageAddText, { color: accent }]}
-                            >
-                              Add video
-                            </Text>
-                          </>
-                        )}
+                        <Ionicons name="videocam-outline" size={24} color={accent}/>
+                        <View style={{flex:1,gap:3}}>
+                          <Text style={styles.cardTitle}>{existingVideoUrl ? "Replace video" : "Add video"}</Text>
+                          <Text style={styles.cardCounter}>Optional · Up to 30 MB</Text>
+                        </View>
+                        {uploadingVideo ? <ActivityIndicator color={accent}/> :
+                          <Ionicons name="add" size={23} color={accent}/>}
                       </Pressable>
                     )}
                   </View>
@@ -6753,32 +6633,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                 />
                 <Text style={styles.stepButtonSecondaryText}>Back</Text>
               </TouchableOpacity>
-            ) : (
-              <View style={styles.stepSpacer} />
-            )}
-            {productFormStep === 1 && (
-              <TouchableOpacity
-                style={[styles.stepButton, styles.agentButton]}
-                onPress={generateProductFromImage}
-                disabled={
-                  autoCreateBusy ||
-                  submitting ||
-                  isMediaCompressionActive ||
-                  (imageUris.length === 0 && existingImageUrls.length === 0)
-                }
-              >
-                {generatingProduct ? (
-                  <ActivityIndicator size="small" color={accent} />
-                ) : (
-                  <Ionicons name="sparkles-outline" size={16} color={accent} />
-                )}
-                <Text
-                  style={[styles.stepButtonSecondaryText, { color: accent }]}
-                >
-                  {generatingProduct ? "Working" : "Auto-create"}
-                </Text>
-              </TouchableOpacity>
-            )}
+            ) : null}
             {productFormStep < PRODUCT_FORM_STEPS.length ? (
               <TouchableOpacity
                 style={[
@@ -7669,70 +7524,14 @@ const buildSellerAdminStyles = (c) =>
       bottom: 0,
     },
     bounceTop: { height: 600 },
-    // ── Cover (full-bleed store banner) ────────────────────────────────────
-    cover: {
-      height: 220,
-      position: "relative",
-      overflow: "hidden",
-      backgroundColor: c.primary,
-    },
-    coverLarge: { height: 300 },
-    coverImage: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
-    coverOverlay: {
-      position: "absolute",
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      backgroundColor: "rgba(0,0,0,0.25)",
-    },
-    topBar: {
-      position: "absolute",
-      left: 16,
-      right: 16,
-      zIndex: 5,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-    },
-    topBarRight: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-    },
-    topBarBtn: {
-      width: 38,
-      height: 38,
-      borderRadius: radius.full,
-      backgroundColor: "rgba(0,0,0,0.22)",
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    coverCameraBtn: {
-      position: "absolute",
-      right: 16,
-      bottom: 34,
-      width: 42,
-      height: 42,
-      borderRadius: radius.full,
-      backgroundColor: "rgba(0,0,0,0.28)",
-      borderWidth: 1,
-      borderColor: "rgba(255,255,255,0.35)",
-      alignItems: "center",
-      justifyContent: "center",
-      zIndex: 5,
-    },
-
-    // ── Profile sheet (rounded card overlapping the cover) ────────────────
-    profileSheet: {
-      backgroundColor: c.light,
-      borderTopLeftRadius: 28,
-      borderTopRightRadius: 28,
-      marginTop: -24,
-      paddingHorizontal: 16,
-      paddingTop: 16,
-      paddingBottom: 18,
-    },
+    storeBar: { flexDirection:"row", alignItems:"center", gap:8, paddingHorizontal:12 },
+    topBarRight: { flexDirection:"row", alignItems:"center", gap:4 },
+    topBarBtn: { backgroundColor:"rgba(0,0,0,0.32)",borderRadius:20,width:40, height:40, alignItems:"center", justifyContent:"center" },
+    profileSheet: { backgroundColor:c.light, padding:16, borderRadius:24, marginTop:-20 },
+    storeTools: { flexDirection:"row", marginTop:18, paddingVertical:12, backgroundColor:c.background, borderRadius:18 },
+    storeTool: { flex:1, alignItems:"center", gap:6 },
+    storeToolLabel: { color:c.dark,fontWeight:"600",fontSize:12 },
+    newProduct: { flexDirection:"row", alignItems:"center", gap:4, paddingHorizontal:14, borderRadius:14, minHeight:46 },
     profileSheetLarge: {
       paddingHorizontal: 32,
       paddingTop: 24,
@@ -7744,14 +7543,14 @@ const buildSellerAdminStyles = (c) =>
       gap: 14,
     },
     avatarWrap: {
-      width: 92,
-      height: 92,
+      width: 66,
+      height: 66,
       borderRadius: radius.full,
       position: "relative",
     },
     avatar: {
-      width: 92,
-      height: 92,
+      width: 66,
+      height: 66,
       borderRadius: radius.full,
       backgroundColor: c.surface,
     },
@@ -7764,8 +7563,8 @@ const buildSellerAdminStyles = (c) =>
       position: "absolute",
       right: -2,
       bottom: -2,
-      width: 30,
-      height: 30,
+      width: 24,
+      height: 24,
       borderRadius: radius.full,
       borderWidth: 2.5,
       borderColor: c.light,
@@ -7783,7 +7582,7 @@ const buildSellerAdminStyles = (c) =>
     },
     name: {
       flex: 1,
-      fontSize: 22,
+      fontSize: 19,
       fontWeight: "800",
       color: c.dark,
     },
@@ -7822,7 +7621,7 @@ const buildSellerAdminStyles = (c) =>
       borderColor: c.light,
     },
     statLine: {
-      fontSize: 14,
+      fontSize: 12,
       color: c.muted,
       marginTop: 4,
     },
@@ -7833,23 +7632,6 @@ const buildSellerAdminStyles = (c) =>
     statDot: {
       color: c.muted,
     },
-    infoRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      marginTop: 14,
-    },
-    infoText: {
-      fontSize: 14,
-      fontWeight: "600",
-      color: c.dark,
-    },
-    infoDot: {
-      fontSize: 14,
-      fontWeight: "700",
-      color: c.muted,
-      marginHorizontal: 2,
-    },
     liveDot: {
       width: 8,
       height: 8,
@@ -7857,39 +7639,6 @@ const buildSellerAdminStyles = (c) =>
       marginHorizontal: 2,
     },
 
-    // ── Action buttons (Dashboard / Create) ───────────────────────────────
-    actionRow: {
-      flexDirection: "row",
-      gap: 10,
-      marginTop: 16,
-    },
-    actionBtn: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      paddingVertical: 13,
-      borderRadius: radius.xl,
-    },
-    actionBtnPrimary: {
-      backgroundColor: c.primary,
-    },
-    actionBtnPrimaryText: {
-      color: "#FFFFFF",
-      fontSize: 16,
-      fontWeight: "700",
-    },
-    actionBtnSecondary: {
-      backgroundColor: c.surface,
-    },
-    actionBtnSecondaryText: {
-      color: c.dark,
-      fontSize: 16,
-      fontWeight: "700",
-    },
-
-    // ── Tab pills ──────────────────────────────────────────────────────────
     tabBar: {
       marginTop: 14,
       flexGrow: 0,
@@ -8493,6 +8242,7 @@ const buildSellerAdminStyles = (c) =>
       shadowOffset: { width: 0, height: 2 },
     },
     primaryButtonText: { color: c.light, fontWeight: "700", fontSize: 13 },
+    sectionTitle: { fontSize: 18, fontWeight: "800", color: c.dark, marginBottom: 6 },
     sectionHeaderRow: {
       flexDirection: "row",
       alignItems: "center",
@@ -8585,27 +8335,6 @@ const buildSellerAdminStyles = (c) =>
       color: c.muted,
       marginTop: 2,
       textTransform: "capitalize",
-    },
-    summaryChip: {
-      backgroundColor: c.light,
-      borderRadius: radius.xl,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      marginRight: 8,
-      borderWidth: 1,
-      borderColor: c.surface,
-    },
-    summaryChipLabel: {
-      color: c.muted,
-      fontSize: 10,
-      fontWeight: "700",
-      textTransform: "uppercase",
-    },
-    summaryChipValue: {
-      fontWeight: "900",
-      color: c.dark,
-      fontSize: 16,
-      marginTop: 2,
     },
     flashBanner: {
       backgroundColor: "rgba(239,68,68,0.08)",
@@ -9336,60 +9065,11 @@ const buildSellerAdminStyles = (c) =>
     checkTextWrap: { flex: 1, gap: 2 },
     checkLabel: { fontSize: 13.5, fontWeight: "700", color: c.dark },
     checkHint: { fontSize: 11.5, color: c.muted, lineHeight: 15 },
-    imageGrid: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 10,
-      marginTop: 10,
-    },
-    imageWrap: {
-      position: "relative",
-    },
-    imageThumb: { width: 84, height: 84, borderRadius: radius.md },
-    imageSizeText: {
-      width: 84,
-      marginTop: 3,
-      fontSize: 9,
-      lineHeight: 11,
-      textAlign: "center",
-      color: c.muted,
-    },
-    imageRemove: {
-      position: "absolute",
-      top: -6,
-      right: -6,
-      backgroundColor: c.light,
-      borderRadius: radius.md,
-    },
-    imageAdd: {
-      width: 84,
-      height: 84,
-      borderRadius: radius.md,
-      borderWidth: 1.5,
-      borderStyle: "dashed",
-      borderColor: c.border,
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 4,
-    },
-    imageAddText: { fontSize: 11, fontWeight: "700" },
-    videoGrid: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 10,
-      marginTop: 10,
-    },
-    videoItem: {
-      width: 300,
-      gap: 5,
-    },
+    videoGrid: { gap: 12 },
+    videoItem: { width: "100%", gap: 6 },
     videoWrap: {
-      position: "relative",
-      width: 300,
-      height: 400,
-      borderRadius: radius.md,
-      overflow: "hidden",
-      backgroundColor: c.dark,
+      width: "100%", aspectRatio: 1.5,
+      borderRadius: radius.md, overflow: "hidden", backgroundColor: c.dark,
     },
     videoThumb: { width: "100%", height: "100%" },
     videoRemove: {
@@ -9412,24 +9092,8 @@ const buildSellerAdminStyles = (c) =>
       paddingVertical: 2,
     },
     videoBadgeText: { color: c.light, fontSize: 10, fontWeight: "700" },
-    videoSizeText: {
-      width: 200,
-      fontSize: 9,
-      lineHeight: 11,
-      textAlign: "center",
-      color: c.muted,
-    },
-    videoAdd: {
-      width: 300,
-      height: 400,
-      borderRadius: radius.md,
-      borderWidth: 1.5,
-      borderStyle: "dashed",
-      borderColor: c.border,
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 4,
-    },
+    videoSizeText: { fontSize: 12, lineHeight: 17, color: c.muted },
+    videoAdd: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
     stepActions: {
       flexDirection: "row",
       alignItems: "center",
@@ -9438,13 +9102,6 @@ const buildSellerAdminStyles = (c) =>
       paddingTop: 12,
       borderTopWidth: 1,
       backgroundColor: c.background,
-    },
-    stepSpacer: { flex: 1 },
-    agentButton: {
-      backgroundColor: c.light,
-      borderWidth: 1,
-      borderColor: c.border,
-      minWidth: 118,
     },
     stepButton: {
       minWidth: 110,
@@ -9463,15 +9120,6 @@ const buildSellerAdminStyles = (c) =>
     },
     stepButtonText: { color: c.light, fontWeight: "800", fontSize: 15 },
     stepButtonSecondaryText: { color: c.dark, fontWeight: "800", fontSize: 15 },
-    agentActivityPanel: {
-      marginTop: 12,
-      padding: 12,
-      borderRadius: radius.md,
-      backgroundColor: c.light,
-      borderWidth: 1,
-      borderColor: c.border,
-      gap: 7,
-    },
     submitButton: {
       marginTop: 20,
       paddingVertical: 14,
@@ -10075,7 +9723,7 @@ const buildSellerAdminStyles = (c) =>
       alignItems: "center",
       gap: 8,
       marginRight: 12,
-      backgroundColor: c.dark,
+      backgroundColor: c.light,
       borderRadius: radius.full,
       paddingVertical: 10,
       paddingHorizontal: 14,
@@ -10084,7 +9732,7 @@ const buildSellerAdminStyles = (c) =>
       flexShrink: 1,
       fontSize: 13,
       fontWeight: "700",
-      color: c.light,
+      color: c.dark,
     },
     catalogFilterBadge: {
       minWidth: 18,
@@ -10113,7 +9761,6 @@ const buildSellerAdminStyles = (c) =>
     catalogViewToggleBtnActive: { backgroundColor: c.dark },
     catalogContent: { width: "100%" },
     catalogGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-    catalogList: { gap: 10 },
     catalogCard: {
       backgroundColor: c.light,
       borderRadius: radius.md,

@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import { View, Pressable, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
 import { Image } from "expo-image";
 import { useTheme } from "../../context/ThemeContext";
 import { T, ShareService } from "./ui";
@@ -67,6 +68,15 @@ export const Listing = memo(function Listing({
   const { colors: c } = useTheme();
   const [failed, setFailed] = useState(null);
   const cover = x.media?.[0];
+  const [photo, setPhoto] = useState(null);
+  const [cardWidth, setCardWidth] = useState(0);
+  const illustrated = !!cover && failed !== cover;
+  const ratio = photo?.uri === cover ? photo.ratio : 1;
+  // Keep the title below the badges even on short panoramic images.
+  const overlap = Math.min(112, Math.max(0, cardWidth / ratio - 58));
+  const text = illustrated ? "#fff" : c.dark;
+  const muted = illustrated ? "#dce2ed" : c.muted;
+  const button = illustrated ? "#101828" : c.background;
   const [, icon, bg, ink] = categoryStyle(x.category);
   const stars = rating(x);
   const badge = current(x.sponsored_until)
@@ -86,6 +96,7 @@ export const Listing = memo(function Listing({
     .join(" · ");
   return (
     <Pressable
+      onLayout={event => setCardWidth(event.nativeEvent.layout.width - 2)}
       accessibilityRole="button"
       onPress={() => nav.push("ServiceDetail", { id: x.id })}
       style={({ pressed }) => [
@@ -93,14 +104,14 @@ export const Listing = memo(function Listing({
         feed && { borderRadius: 0 },
         {
           width,
-          backgroundColor: c.surface,
+          backgroundColor: illustrated ? "#090f19" : c.surface,
           borderColor: c.border,
           opacity: pressed ? 0.8 : 1,
         },
       ]}
     >
       {feed && (
-        <View style={[s.line, { paddingHorizontal: 14, paddingVertical: 12 }]}>
+        <View style={[s.line, { backgroundColor: c.surface, paddingHorizontal: 14, paddingVertical: 12 }]}>
           <ProviderIcon
             seller={x.seller}
             size={40}
@@ -149,14 +160,18 @@ export const Listing = memo(function Listing({
         style={[
           s.cover,
           { backgroundColor: bg },
-          feed && cover && { aspectRatio: 1.5 },
+          illustrated && { aspectRatio: ratio, backgroundColor: "#090f19" },
         ]}
       >
         {load && cover && failed !== cover ? (
           <Image
             source={{ uri: cover }}
             style={StyleSheet.absoluteFill}
-            contentFit="cover"
+            contentFit="contain"
+            onLoad={({ source }) => {
+              if (source.width && source.height)
+                setPhoto({ uri: cover, ratio: source.width / source.height });
+            }}
             recyclingKey={x.id}
             onError={() => setFailed(cover)}
           />
@@ -167,6 +182,14 @@ export const Listing = memo(function Listing({
               {x.category}
             </T>
           </>
+        )}
+        {illustrated && (
+          <LinearGradient
+            pointerEvents="none"
+            colors={["rgba(9,15,25,0)", "rgba(9,15,25,0.90)", "#090f19"]}
+            locations={[0, 0.51, 1]}
+            style={s.shade}
+          />
         )}
         {!!badge && (
           <View style={[s.badge, { left: 12 }]}>
@@ -184,7 +207,7 @@ export const Listing = memo(function Listing({
           </View>
         )}
       </View>
-      <View style={s.details}>
+      <View style={[s.details, illustrated && { marginTop: -overlap }]}>
         {!feed && (
           <View style={s.line}>
             <ProviderIcon
@@ -194,7 +217,7 @@ export const Listing = memo(function Listing({
               bg={bg}
               ink={ink}
             />
-            <T muted numberOfLines={1} style={{ flexShrink: 1 }}>
+            <T muted numberOfLines={1} style={{ flexShrink: 1, color: muted }}>
               {x.seller?.name}
             </T>
             {premium && (
@@ -221,41 +244,41 @@ export const Listing = memo(function Listing({
             )}
           </View>
         )}
-        <T big numberOfLines={2} style={{ fontSize: 18, lineHeight: 23 }}>
+        <T big numberOfLines={2} style={{ fontSize: 20, lineHeight: 25, color: text }}>
           {x.title}
         </T>
-        {feed && !!x.description && <T numberOfLines={2}>{x.description}</T>}
+        {feed && !!x.description && <T style={{color: muted}} numberOfLines={2}>{x.description}</T>}
         {!!place && (
           <View style={s.line}>
-            <Ionicons name="location-outline" color={c.muted} size={16} />
-            <T muted style={{ flex: 1, fontSize: 13 }} numberOfLines={2}>
+            <Ionicons name="location-outline" color={muted} size={16} />
+            <T muted style={{ flex: 1, fontSize: 13, color: muted }} numberOfLines={2}>
               {place}
             </T>
           </View>
         )}
         <View style={{ flex: 1 }} />
-        <View style={[s.line, s.price, { borderColor: c.border }]}>
+        <View style={[s.line, s.price, { borderColor: illustrated ? "#ffffff36" : c.border }]}>
           <View style={{ flexGrow: 1, flexBasis: 110 }}>
-            <T bold style={{ fontSize: 16 }}>
+            <T bold style={{ fontSize: 16, color: text }}>
               {priceLabel(x)}
             </T>
-            <T muted style={{ fontSize: 12 }}>
+            <T muted style={{ fontSize: 12, color: muted }}>
               {x.duration} min
               {x.hours?.length ? " · " + x.hours.length + " days/week" : ""}
             </T>
           </View>
           <View style={s.line}>
-            <View style={[s.cta, { backgroundColor: c.dark }]}>
-              <T bold style={{ color: c.background, fontSize: 13 }}>
+            <View style={[s.cta, { backgroundColor: text }]}>
+              <T bold style={{ color: button, fontSize: 13 }}>
                 {x.pricing === "quote"
                   ? "Book"
                   : x.pricing === "starting"
                     ? "Get quote"
                     : "Book now"}
               </T>
-              <Ionicons name="arrow-forward" size={15} color={c.background} />
+              <Ionicons name="arrow-forward" size={15} color={button} />
             </View>
-            <ShareService service={x} />
+            <ShareService service={x} color={muted} />
           </View>
         </View>
       </View>
@@ -272,6 +295,13 @@ const s = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     width: "100%",
+  },
+  shade: {
+    position: "absolute",
+    bottom: 0,
+    width: "100%",
+    height: 220,
+    maxHeight: "100%",
   },
   badge: {
     position: "absolute",

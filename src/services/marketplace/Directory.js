@@ -56,7 +56,8 @@ export default function Directory({
   const shortcuts = [
     ["calendar-outline", "My bookings", user ? "Bookings" : "Auth"],
     ["map-outline", "Nearby map", "Nearby"],
-    ["add-circle-outline", "Offer a service", user ? "ServiceStudio" : "Auth"],
+    ["add-circle-outline", "Offer a service", user ? "ServiceStudio" : "Auth", true],
+    ...(user ? [["briefcase-outline", "My services", "ServiceStudio", false]] : []),
   ];
   const selected = categories.find((x) => x.name === category);
   return (
@@ -173,13 +174,13 @@ export default function Directory({
             </View>
           )}
           <View style={{ flexDirection: "row", gap: 6 }}>
-            {shortcuts.map(([icon, text, target]) => (
+            {shortcuts.map(([icon, text, target, create]) => (
               <Pressable
                 key={text}
                 accessibilityRole="button"
                 onPress={() =>
                   target === "ServiceStudio"
-                    ? nav.navigate(target, { create: true })
+                    ? nav.navigate(target, { create })
                     : nav.navigate(target)
                 }
                 style={[s.shortcut, { backgroundColor: tint }]}

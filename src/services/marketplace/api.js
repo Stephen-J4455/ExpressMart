@@ -27,12 +27,15 @@ export const action = (op, p) =>
   result(supabase.rpc("service_action", { op, p }));
 export const fields =
   "*,seller:express_sellers(id,name,avatar,is_verified,location,plan:express_service_plans(premium_until,verification)),area:express_service_areas(*),packages:express_service_packages(*),hours:express_service_availability(*),reviews:express_service_reviews(rating,comment,created_at)";
+// The editor needs availability and packages, but never downloads customer reviews.
+const studioFields =
+  "*,seller:express_sellers(is_verified,plan:express_service_plans(premium_until,verification)),area:express_service_areas(*),packages:express_service_packages(*),hours:express_service_availability(*)";
 export const bookingFields =
   "*,service:express_services(media),quotes:express_service_quotes(*),seller:express_sellers(id,name,avatar),customer:express_profiles!express_service_bookings_customer_id_fkey(full_name),review:express_service_reviews(rating)";
 export async function listings({ sellerId, manage = false, limit = 100 } = {}) {
   let q = supabase
     .from("express_services")
-    .select(fields)
+    .select(manage ? studioFields : fields)
     .order("sponsored_until", { ascending: false, nullsFirst: false })
     .order("featured_until", { ascending: false, nullsFirst: false })
     .order("updated_at", { ascending: false })

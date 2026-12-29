@@ -164,7 +164,7 @@ export function Field({ label, value, set, number, multi, ...rest }) {
     </View>
   );
 }
-export function ShareService({ service }) {
+export function ShareService({ service, color }) {
   const toast = useToast();
   const { colors: c } = useTheme();
   return (
@@ -190,8 +190,8 @@ export function ShareService({ service }) {
           toast.success("Service link copied");
       }}
     >
-      <Ionicons name="pricetags-outline" size={20} color={c.muted} />
-      <T muted bold style={{ fontSize: 12 }}>
+      <Ionicons name="pricetags-outline" size={20} color={color ?? c.muted} />
+      <T muted bold style={{ fontSize: 12, color: color ?? c.muted }}>
         tag
       </T>
     </Pressable>

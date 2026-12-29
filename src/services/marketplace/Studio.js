@@ -1,7 +1,7 @@
 import { aiField } from "../../hooks/useAssistantActions";
 import { useAssistantActions } from "../../hooks/useAssistantActions";
 import { Picker } from "../../maps/Location";
-import { ScrollView, View, Pressable, Keyboard } from "react-native";
+import { FlatList, ScrollView, View, Pressable, Keyboard } from "react-native";
 import { usePreventRemove } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../context/ThemeContext";
@@ -51,30 +51,37 @@ const benefits = {
 export function ServiceStudio({ navigation: nav, route }) {
   const { user } = useAuth(),
     { working, run } = useTask();
+  const { colors: c, isDark } = useTheme();
+  const [tools, setTools] = useState(false);
+  const [expanded, setExpanded] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const [edit, setEdit] = useState(route.params?.create ? {} : null);
   const state = useResource(async () => {
-    const seller = await result(
+    const store = result(
       supabase
         .from("express_sellers")
-        .select("id,name,payment_account")
+        .select("id,name,payment_account,avatar")
         .eq("user_id", user.id)
         .eq("is_active", true)
         .limit(1)
         .maybeSingle(),
     );
-    if (!seller) return {};
-    const [rows, categories, rates, payments] = await Promise.all([
-      listings({ sellerId: seller.id, manage: true, limit: 1000 }),
-      result(table("categories").select("*")),
+    const [seller, rows, categories, rates, payments] = await Promise.all([
+      store,
+      store.then((s) =>
+        s ? listings({ sellerId: s.id, manage: true, limit: 1000 }) : [],
+      ),
+      result(table("categories").select("name,examples")),
       result(table("settings").select("*").single()),
       result(
         table("payments")
-          .select("*")
+          .select("reference,purpose,amount,service_id")
           .eq("payer", user.id)
           .neq("purpose", "booking")
           .eq("status", "pending"),
       ),
     ]);
+    if (!seller) return {};
     return { seller, rows, categories, rates, payments };
   }, [user?.id]);
   const { seller, rows, categories, rates, payments } = state.data || {};
@@ -113,7 +120,17 @@ export function ServiceStudio({ navigation: nav, route }) {
       </Btn>
     );
   }
-  useAssistantActions(!edit&&seller?{"studio.new":{label:"New service draft",seller:true,run:()=>setEdit({})}}:{});
+  useAssistantActions(
+    !edit && seller
+      ? {
+          "studio.new": {
+            label: "New service draft",
+            seller: true,
+            run: () => setEdit({}),
+          },
+        }
+      : {},
+  );
   if (edit && seller)
     return (
       <Editor
@@ -127,30 +144,79 @@ export function ServiceStudio({ navigation: nav, route }) {
         }}
       />
     );
-  return (
-    <Page title="Service studio" state={state} working={working}>
-      {state.data && !seller && (
-        <Panel>
-          <T>Register an active store before offering services.</T>
-          <Btn onPress={() => nav.navigate("StoreRegistration")}>
-            Register store
+  const live = rows?.filter((x) => x.status === "active").length || 0;
+  const accent = isDark ? "#ff8eac" : "#b51c53";
+  const header = !seller ? (
+    state.data ? (
+      <Panel>
+        <T>Register an active store before offering services.</T>
+        <Btn onPress={() => nav.navigate("StoreRegistration")}>
+          Register store
+        </Btn>
+      </Panel>
+    ) : null
+  ) : (
+    <View style={{ gap: 16 }}>
+      <View
+        style={{
+          gap: 16,
+          padding: 18,
+          borderRadius: 22,
+          backgroundColor: c.surface,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          {seller.avatar ? (
+            <Image
+              source={seller.avatar}
+              style={{ width: 48, height: 48, borderRadius: 24 }}
+            />
+          ) : (
+            <Ionicons name="storefront-outline" size={32} color={accent} />
+          )}
+          <View style={{ flex: 1 }}>
+            <T big numberOfLines={1}>
+              {seller.name}
+            </T>
+            <T muted>
+              {live} live · {rows.length - live} offline
+            </T>
+          </View>
+        </View>
+        <Row>
+          <Btn icon="add" onPress={() => setEdit({})}>
+            New service
           </Btn>
-        </Panel>
-      )}
-      {seller && (
+          <Btn
+            secondary
+            icon="calendar-outline"
+            onPress={() => nav.navigate("Bookings", { provider: true })}
+          >
+            Bookings
+          </Btn>
+        </Row>
+      </View>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+        }}
+      >
+        <T bold>My services ({rows.length})</T>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: tools }}
+          onPress={() => setTools((v) => !v)}
+          hitSlop={8}
+        >
+          <T bold style={{ color: accent, fontSize: 13 }}>
+            {tools ? "Hide options" : "Fees & upgrades"}
+          </T>
+        </Pressable>
+      </View>
+      {tools && (
         <>
-          <T big>{seller.name}</T>
-          <Row>
-            <Btn icon="add" onPress={() => setEdit({})}>
-              Offer a service
-            </Btn>
-            <Btn
-              secondary
-              onPress={() => nav.navigate("Bookings", { provider: true })}
-            >
-              Requests & bookings
-            </Btn>
-          </Row>
           <T muted>
             Listings are reviewed before publication. For services paid through
             Tagit, commission is {rates.commission}% per payment. Price after
@@ -196,100 +262,260 @@ export function ServiceStudio({ navigation: nav, route }) {
                 )}
               </Panel>
             )}
-          {payments.map((p) => (
-            <Panel key={p.reference}>
-              <T>
-                {benefits[p.purpose]} · {money(p.amount)}
-              </T>
-              <Row>
-                <Btn
-                  secondary
-                  onPress={() =>
-                    run(async () => {
-                      await payment({
-                        action: "verify",
-                        reference: p.reference,
-                      });
-                      state.reload();
-                    }, "Payment verified")
-                  }
+        </>
+      )}
+      {payments.map((p) => (
+        <Panel key={p.reference}>
+          <T>
+            {benefits[p.purpose]} · {money(p.amount)}
+          </T>
+          <Row>
+            <Btn
+              secondary
+              onPress={() =>
+                run(async () => {
+                  await payment({
+                    action: "verify",
+                    reference: p.reference,
+                  });
+                  state.reload();
+                }, "Payment verified")
+              }
+            >
+              Check payment
+            </Btn>
+            <Btn
+              onPress={() =>
+                run(() =>
+                  payment({
+                    action: "start",
+                    service_id: p.service_id,
+                    purpose: p.purpose,
+                  }),
+                )
+              }
+            >
+              Resume
+            </Btn>
+          </Row>
+        </Panel>
+      ))}
+      {!rows.length && (
+        <Panel>
+          <T bold>Offer your first service</T>
+          <T muted>
+            Add your work, prices and availability to start receiving requests.
+          </T>
+        </Panel>
+      )}
+    </View>
+  );
+  return (
+    <Page title="Service studio" state={state} working={working} list>
+      <FlatList
+        data={rows || []}
+        keyExtractor={(x) => x.id}
+        initialNumToRender={4}
+        maxToRenderPerBatch={5}
+        windowSize={5}
+        contentContainerStyle={{ padding: 16, paddingBottom: 64 }}
+        ListHeaderComponent={header}
+        renderItem={({ item: x }) => (
+          <View style={{ marginTop: 12 }}>
+            <Panel>
+              <View
+                style={{ flexDirection: "row", gap: 14, alignItems: "center" }}
+              >
+                <View
+                  style={{
+                    width: 86,
+                    height: 86,
+                    borderRadius: 15,
+                    overflow: "hidden",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: c.background,
+                  }}
                 >
-                  Check payment
-                </Btn>
-                <Btn
-                  onPress={() =>
-                    run(() =>
-                      payment({
-                        action: "start",
-                        service_id: p.service_id,
-                        purpose: p.purpose,
-                      }),
-                    )
-                  }
-                >
-                  Resume
-                </Btn>
-              </Row>
-            </Panel>
-          ))}
-          {rows.map((x) => (
-            <Panel key={x.id}>
-              <T muted>
-                {x.status.toUpperCase()} · {x.category}
-              </T>
-              <T big>{x.title}</T>
-              <T bold>{priceLabel(x)}</T>
-              <Row>
-                {x.status !== "blocked" && (
-                  <Btn secondary onPress={() => setEdit(x)}>
-                    Edit
-                  </Btn>
-                )}
-                {["active", "paused"].includes(x.status) && (
-                  <Btn
-                    secondary
-                    onPress={() =>
-                      run(async () => {
-                        await action("pause", { service_id: x.id });
-                        state.reload();
-                      })
-                    }
-                  >
-                    {x.status === "active" ? "Pause" : "Resume"}
-                  </Btn>
-                )}
-                {x.status === "active" && (
-                  <Btn
-                    secondary
-                    onPress={() => nav.navigate("ServiceDetail", { id: x.id })}
-                  >
-                    Preview
-                  </Btn>
-                )}
-                {x.status === "active" && <ShareService service={x} />}
-              </Row>
-              {x.status === "active" && (
-                <>
-                  {current(x.featured_until) && (
-                    <T>Featured until {dayText(x.featured_until)}</T>
+                  {x.media?.[0] ? (
+                    <Image
+                      source={x.media[0]}
+                      recyclingKey={x.id}
+                      contentFit="cover"
+                      style={{ width: "100%", height: "100%" }}
+                    />
+                  ) : (
+                    <Ionicons
+                      name="briefcase-outline"
+                      color={c.muted}
+                      size={28}
+                    />
                   )}
-                  {current(x.sponsored_until) && (
-                    <T>Sponsored until {dayText(x.sponsored_until)}</T>
-                  )}
-                  {(rates.featured > 0 || rates.sponsored > 0) && (
-                    <T muted>
-                      Promote this listing for 7 days. Sponsored gets higher
-                      priority in the home feed.
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 4,
+                        backgroundColor:
+                          x.status === "active"
+                            ? "#18b784"
+                            : x.status === "blocked"
+                              ? "#ef4444"
+                              : "#e5a230",
+                      }}
+                    />
+                    <T
+                      muted
+                      numberOfLines={1}
+                      style={{ flex: 1, fontSize: 12 }}
+                    >
+                      {x.status === "active"
+                        ? "Live"
+                        : x.status[0].toUpperCase() + x.status.slice(1)}{" "}
+                      · {x.category}
                     </T>
+                  </View>
+                  <T
+                    big
+                    numberOfLines={2}
+                    style={{ fontSize: 18, lineHeight: 22 }}
+                  >
+                    {x.title}
+                  </T>
+                  <T bold style={{ color: accent, fontSize: 13 }}>
+                    {priceLabel(x)}
+                  </T>
+                </View>
+              </View>
+              {current(x.featured_until) && (
+                <T muted>Featured until {dayText(x.featured_until)}</T>
+              )}
+              {current(x.sponsored_until) && (
+                <T muted>Sponsored until {dayText(x.sponsored_until)}</T>
+              )}
+              {deleting === x.id ? (
+                <View style={{ gap: 10 }}>
+                  <T bold>Delete “{x.title}”?</T>
+                  <T muted>
+                    This removes the listing from your store and search. Booking
+                    and payment history will remain. You cannot undo this here.
+                  </T>
+                  <Row>
+                    <Btn
+                      secondary
+                      disabled={working}
+                      onPress={() => setDeleting(null)}
+                    >
+                      Cancel
+                    </Btn>
+                    <Btn
+                      secondary
+                      disabled={working}
+                      icon="trash-outline"
+                      onPress={() =>
+                        run(async () => {
+                          await result(
+                            supabase.rpc("delete_own_service", {
+                              listing_id: x.id,
+                            }),
+                          );
+                          setDeleting(null);
+                          state.reload();
+                        }, "Service deleted")
+                      }
+                    >
+                      Delete service
+                    </Btn>
+                  </Row>
+                </View>
+              ) : (
+                <>
+                  <Row>
+                    {x.status !== "blocked" && (
+                      <Btn
+                        secondary
+                        icon="create-outline"
+                        onPress={() => setEdit(x)}
+                      >
+                        Edit
+                      </Btn>
+                    )}
+                    {x.status === "active" && (
+                      <Btn
+                        secondary
+                        onPress={() =>
+                          nav.navigate("ServiceDetail", { id: x.id })
+                        }
+                      >
+                        Preview
+                      </Btn>
+                    )}
+                    <Btn
+                      secondary
+                      icon={expanded === x.id ? "chevron-up" : "chevron-down"}
+                      onPress={() => {
+                        setDeleting(null);
+                        setExpanded(expanded === x.id ? null : x.id);
+                      }}
+                    >
+                      More
+                    </Btn>
+                  </Row>
+                  {expanded === x.id && (
+                    <>
+                      <Row>
+                        {["active", "paused"].includes(x.status) && (
+                          <Btn
+                            secondary
+                            onPress={() =>
+                              run(async () => {
+                                await action("pause", { service_id: x.id });
+                                state.reload();
+                              })
+                            }
+                          >
+                            {x.status === "active" ? "Pause" : "Resume"}
+                          </Btn>
+                        )}
+                        {x.status === "active" && <ShareService service={x} />}
+                        <Btn
+                          secondary
+                          disabled={working}
+                          icon="trash-outline"
+                          onPress={() => setDeleting(x.id)}
+                        >
+                          Delete
+                        </Btn>
+                      </Row>
+                      {x.status === "active" && (
+                        <>
+                          {(rates.featured > 0 || rates.sponsored > 0) && (
+                            <T muted>
+                              Promote this listing for 7 days. Sponsored gets
+                              higher priority in the home feed.
+                            </T>
+                          )}
+                          {purchase("featured", x)}
+                          {purchase("sponsored", x)}
+                        </>
+                      )}
+                    </>
                   )}
-                  {purchase("featured", x)}
-                  {purchase("sponsored", x)}
                 </>
               )}
             </Panel>
-          ))}
-        </>
-      )}
+          </View>
+        )}
+      />
     </Page>
   );
 }
@@ -386,9 +612,18 @@ function Editor({ feeEnabled, seller, item: x, categories, close }) {
     ask(false);
     set((prev) => ({ ...prev, [key]: v }));
   };
-  useAssistantActions(working?{}:Object.fromEntries(["title","description","requirements","specialty"].map(key=>[
-    "studio."+key,aiField("Draft service "+key,f[key],change(key),{seller:true})
-  ])));
+  useAssistantActions(
+    working
+      ? {}
+      : Object.fromEntries(
+          ["title", "description", "requirements", "specialty"].map((key) => [
+            "studio." + key,
+            aiField("Draft service " + key, f[key], change(key), {
+              seller: true,
+            }),
+          ]),
+        ),
+  );
   const field = (key, label, props = {}) => (
     <Field label={label} value={f[key]} set={change(key)} {...props} />
   );
