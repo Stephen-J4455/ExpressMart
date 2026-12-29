@@ -1,7 +1,7 @@
 export const money = (n) => "GH₵" + Number(n).toFixed(2);
 export function priceLabel(x) {
   if (x.pricing === "after_service") return "Price after service";
-  if (x.pricing === "quote") return "Price by quote";
+  if (x.pricing === "quote") return "Request a quote";
   return (
     (["starting", "packages"].includes(x.pricing) ? "From " : "") +
     money(x.price) +

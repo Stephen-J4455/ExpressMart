@@ -54,8 +54,10 @@ export const TagAIProductCard = ({ product }) => {
     [],
   );
 
+  const hasOptions = Boolean(product.sizes?.length || product.colors?.length || product.variants?.length);
   const handleAdd = async () => {
     if (phase !== "idle") return;
+    if (hasOptions) return openDetail();
     setPhase("adding");
     try {
       await addToCart(product, 1);
@@ -77,7 +79,7 @@ export const TagAIProductCard = ({ product }) => {
   };
 
   const openDetail = () => {
-    navigation.navigate("ProductDetail", { product });
+    navigation.navigate("ProductDetail", { productId: product.id });
   };
 
   const price = effectivePrice(product);
@@ -193,7 +195,7 @@ export const TagAIProductCard = ({ product }) => {
             <Text
               style={[styles.actionText, outOfStock && { color: colors.muted }]}
             >
-              {outOfStock ? "Sold out" : "Add"}
+              {outOfStock ? "Sold out" : hasOptions ? "Choose" : "Add"}
             </Text>
           </>
         )}

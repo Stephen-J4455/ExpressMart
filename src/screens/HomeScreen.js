@@ -51,9 +51,10 @@ import { mixServices, homeServiceRows } from "../services/marketplace/model";
 import { Listing } from "../services/marketplace/Listing";
 import { useShop } from "../context/ShopContext";
 import { useChat } from "../context/ChatContext";
-import { useAddToCart, useCart } from "../context/CartContext";
+import { useCart } from "../context/CartContext";
 import { useTagAIAssistant } from "../context/TagAIAssistantContext";
 import { compressProductImage } from "../utils/compressImage";
+import { TagAIResults } from "../components/tagai/TagAIResults";
 import { TagAIProductCardRow } from "../components/tagai/TagAIProductCard";
 import { useAds } from "../context/AdsContext";
 import { useTheme } from "../context/ThemeContext";
@@ -1218,10 +1219,12 @@ const HomeMessages = memo(function HomeMessages({ navigation, styles, c }) {
 });
 
 const HomeAssistant = memo(function HomeAssistant({ navigation, styles, c }) {
-  const addToCart = useAddToCart();
+
   const {
     messages: aiMessages,
     isThinking: aiIsThinking,
+    openResult,
+    cancelRequest,
     sendMessage,
   } = useTagAIAssistant();
   const [miniAiInput, setMiniAiInput] = useState("");
@@ -1231,21 +1234,13 @@ const HomeAssistant = memo(function HomeAssistant({ navigation, styles, c }) {
       const prompt = text.trim();
       if ((!prompt && !miniAiVisionImage) || aiIsThinking) return;
       setMiniAiInput("");
-      sendMessage(prompt, {
-        image: miniAiVisionImage,
-        navigateTo: (route, params) => navigation.navigate(route, params),
-        addProductToCart: async (product, quantity) => {
-          await addToCart(product, quantity);
-        },
-      });
+      sendMessage(prompt, { image: miniAiVisionImage });
       setMiniAiVisionImage(null);
     },
     [
-      addToCart,
       aiIsThinking,
       miniAiInput,
       miniAiVisionImage,
-      navigation,
       sendMessage,
     ],
   );
@@ -1365,10 +1360,12 @@ const HomeAssistant = memo(function HomeAssistant({ navigation, styles, c }) {
                   </Text>
                 ) : null}
               </View>
-              {message.role === "assistant" &&
-              Array.isArray(message.products) ? (
-                <TagAIProductCardRow products={message.products} />
-              ) : null}
+              {message.role === "assistant" && (
+                <>
+                  {!message.comparison && <TagAIProductCardRow products={message.products} />}
+                  <TagAIResults message={message} openResult={openResult} disabled={aiIsThinking} />
+                </>
+              )}
             </View>
           ))
         ) : (
@@ -1440,15 +1437,15 @@ const HomeAssistant = memo(function HomeAssistant({ navigation, styles, c }) {
         <Pressable
           style={[
             styles.aiSendButton,
-            ((!miniAiInput.trim() && !miniAiVisionImage) || aiIsThinking) &&
+            (!miniAiInput.trim() && !miniAiVisionImage && !aiIsThinking) &&
               styles.aiSendDisabled,
           ]}
-          onPress={() => handleMiniAiSend()}
-          disabled={(!miniAiInput.trim() && !miniAiVisionImage) || aiIsThinking}
+          onPress={aiIsThinking ? cancelRequest : () => handleMiniAiSend()}
+          disabled={!miniAiInput.trim() && !miniAiVisionImage && !aiIsThinking}
           accessibilityRole="button"
-          accessibilityLabel="Send message to Tag AI"
+          accessibilityLabel={aiIsThinking ? "Stop Tag AI" : "Send message to Tag AI"}
         >
-          <Ionicons name="arrow-up" size={16} color="#fff" />
+          <Ionicons name={aiIsThinking ? "stop" : "arrow-up"} size={16} color="#fff" />
         </Pressable>
       </View>
     </View>

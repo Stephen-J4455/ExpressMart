@@ -26,16 +26,16 @@ import {useShop} from "./ShopContext";
 import {useAuth} from "./AuthContext";
 import {useCart} from "./CartContext";
 import {policy,runTurn} from "../services/tagai/agent";
+import {TagAIApproval} from "../components/tagai/TagAIResults";
 import {device} from "../services/tagai/device";
 import {navigationRef} from "../utils/navigationRef";
-import {supabase} from "../lib/supabase";
 import { planTurn } from "../services/tagAIAssistantService";
 import {
   takeScreenSnapshot,
   findItemsOnScreen,
 } from "../services/screenScanner";
 import { goBack as navigationGoBack } from "../utils/navigationRef";
-import { cancelEdgeFunction } from "../lib/supabase";
+import { cancelEdgeFunction, supabase } from "../lib/supabase";
 
 const CHAT_STORAGE_KEY = "expressmart.tagai.chat";
 const MAX_PERSISTED_MESSAGES = 60;
@@ -63,6 +63,7 @@ function Session({children}){
   const {user,profile}=useAuth();
   const {settings}=useShop();
   const cart=useCart();
+  const metricsAvailable = useRef(true);
   const latestCart=useRef(cart);
   latestCart.current=cart;
   const config=useMemo(()=>policy(settings.ai_controls,profile?.role),[settings.ai_controls,profile?.role]);
@@ -375,7 +376,7 @@ function Session({children}){
    *   plan → execute tool calls sequentially → rich assistant message.
    *
    * `nav` is supplied by the assistant screen:
-   *   { navigateTo(route, params), addProductToCart, resolveProduct }
+   *   { image, userProfile }
    */
   const sendMessage = useCallback(
     async (text, nav = {}) => {
@@ -404,7 +405,10 @@ function Session({children}){
         const signal=abortController.signal;
         const confirm=(description)=>new Promise(resolve=>{
           if(signal.aborted)return resolve(false);
+          let settled=false;
           const finish=accepted=>{
+            if(settled)return;
+            settled=true;
             clearTimeout(timer);
             signal.removeEventListener("abort",cancel);
             ask(null);
@@ -421,19 +425,23 @@ function Session({children}){
           ctx:{pointTo,clearGrounding,snapshotScreen,findOnScreen,getAppState,getNavigationHistory,
             getGroundingRef,getScrollSurface,goBack:navigationGoBack},
         });
-        const started=Date.now();
+        const started = Date.now();
         const response=await runTurn({
           ...adapter,config,signal,text:trimmed,image:nav.image,history:messages,progress:pushThinking,
           plan:agent=>planTurn(trimmed,messages,nav.image,config.personal?nav.userProfile:null,
-            {signal,agent:{...agent,filters:messages.slice().reverse().find(m=>m.filters)?.filters}}),
+            {signal,agent:{...agent,filters:agent.filters??messages.slice().reverse().find(m=>m.filters)?.filters}}),
         });
         if(signal.aborted)return;
         const {reply,...payload}=response;
         appendMessage({...payload,id:makeId(),role:"assistant",text:reply,thinking:drainThinking(),ts:Date.now()});
-        if(user && response.tools.length){
-          supabase.rpc("record_ai_turn",{elapsed:Date.now()-started,
-            outcomes:response.tools.slice(0,20).map(({name,status})=>({name,ok:status==="done"}))})
-            .then(({error})=>{if(error&&error.code!=="PGRST202")console.warn("AI metrics unavailable",error.code)},()=>{});
+        if (user && metricsAvailable.current && response.tools.length) {
+          supabase.rpc("record_ai_turn", {
+            elapsed: Date.now() - started,
+            outcomes: response.tools.slice(0,20).map(({name,status})=>({name,ok:status==="done"})),
+          }).then(({error}) => {
+            if (error?.code === "PGRST202") metricsAvailable.current = false;
+            else if (error) console.warn("AI metrics unavailable", error.code);
+          }, () => {});
         }
       } catch (e) {
         if(abortController.signal.aborted)return;
@@ -481,9 +489,30 @@ function Session({children}){
     abortControllerRef.current?.abort();
   }, [cancelEdgeFunction, abortControllerRef]);
 
+  const openResult = useCallback(async (kind,id,groups) => {
+    if (abortControllerRef.current) return;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsThinking(true);
+    try {
+      const adapter = device({user,config,signal:controller.signal,
+        active:()=>abortControllerRef.current===controller});
+      const result = await adapter.execute({name:"open_result",args:{kind,id}},groups,()=>{});
+      if (!controller.signal.aborted && result.status==="error") {
+        appendMessage({id:makeId(),role:"assistant",text:result.message,ts:Date.now()});
+      }
+    } catch {
+      if (!controller.signal.aborted) appendMessage({id:makeId(),role:"assistant",text:"I couldn’t open that result. Please try again.",ts:Date.now()});
+    } finally {
+      abortControllerRef.current=null;
+      setIsThinking(false);
+    }
+  },[user,config,appendMessage]);
+
   const value = useMemo(
     () => ({
       approval,
+      openResult,
       messages,
       isThinking,
       thinkingTrail,
@@ -520,6 +549,7 @@ function Session({children}){
     }),
     [
       approval,
+      openResult,
       messages,
       isThinking,
       thinkingTrail,
@@ -555,6 +585,7 @@ function Session({children}){
   return (
     <TagAIAssistantContext.Provider value={value}>
       {children}
+      <TagAIApproval approval={approval} />
     </TagAIAssistantContext.Provider>
   );
 };

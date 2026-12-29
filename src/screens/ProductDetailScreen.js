@@ -2057,23 +2057,12 @@ export const ProductDetailScreen = ({ route, navigation }) => {
           onPress={handleAddToCart}
           disabled={isOutOfStock}
         >
-          <LinearGradient
-            colors={
-              isOutOfStock
-                ? [themeColors.muted, themeColors.muted]
-                : [themeColors.primary, themeColors.accent]
-            }
-            style={styles.ctaGradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-          >
-            <Ionicons name="cart" size={20} color="#fff" />
-            <Text style={styles.ctaText}>
-              {isOutOfStock
-                ? "Out of Stock"
-                : `${isPreorder ? "Preorder" : "Add to Cart"} - ${formatPrice(product.price, product.discount)}`}
-            </Text>
-          </LinearGradient>
+          <Ionicons name="cart" size={20} color="#fff" />
+          <Text style={styles.ctaText}>
+            {isOutOfStock
+              ? "Out of Stock"
+              : `${isPreorder ? "Preorder" : "Add to Cart"} - ${formatPrice(product.price, product.discount)}`}
+          </Text>
         </Pressable>
       </View>
 
@@ -2375,16 +2364,9 @@ export const ProductDetailScreen = ({ route, navigation }) => {
               style={styles.variantAddButton}
               onPress={handleConfirmAddToCart}
             >
-              <LinearGradient
-                colors={[themeColors.primary, themeColors.accent]}
-                style={styles.variantAddGradient}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-              >
-                <Text style={styles.variantAddText}>
-                  {isPreorder ? "Preorder" : "Add to Cart"}
-                </Text>
-              </LinearGradient>
+              <Text style={styles.variantAddText}>
+                {isPreorder ? "Preorder" : "Add to Cart"}
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -2928,19 +2910,19 @@ const buildProductDetailStyles = (c) =>
       shadowRadius: 10,
       shadowOffset: { width: 0, height: 4 },
       elevation: 6,
-    },
-    ctaDisabled: {
-      opacity: 0.6,
-    },
-    ctaGradient: {
+      backgroundColor: c.primary,
       height: 56,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
       gap: 10,
     },
+    ctaDisabled: {
+      backgroundColor: c.muted,
+      opacity: 0.6,
+    },
     ctaText: {
-      color: c.light,
+      color: "#fff",
       fontSize: 18,
       fontWeight: "700",
     },
@@ -3327,8 +3309,7 @@ const buildProductDetailStyles = (c) =>
       marginTop: 16,
       borderRadius: radius.md,
       overflow: "hidden",
-    },
-    variantAddGradient: {
+      backgroundColor: c.primary,
       paddingVertical: 12,
       alignItems: "center",
       justifyContent: "center",
@@ -3336,7 +3317,7 @@ const buildProductDetailStyles = (c) =>
     variantAddText: {
       fontSize: 15,
       fontWeight: "600",
-      color: c.light,
+      color: "#fff",
     },
     productPrice: {
       fontSize: 16,

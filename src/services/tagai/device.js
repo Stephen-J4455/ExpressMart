@@ -1,6 +1,6 @@
 import {navigationRef as nav,goBack} from "../../utils/navigationRef";
 import {supabase} from "../../lib/supabase";
-import {actionsFor} from "../../hooks/useAssistantActions";
+import {actionsFor,scrollFor} from "../../hooks/useAssistantActions";
 import {executeToolCall} from "../tagAIAssistantService";
 
 const current=()=>nav.isReady()?nav.getCurrentRoute():null;
@@ -22,12 +22,17 @@ export function device({config,signal,ctx,user,cart,confirm,active}){
   const r=current();
   if(!r||sensitive.includes(r.name)||!config.actions)return {};
   const registered=actionsFor(r.key);
-  return Object.fromEntries(Object.entries(registered).filter(([,item])=>item&&!item.disabled&&(!(item.seller||sellerRoute(r.name))||config.seller)));
+  return Object.fromEntries(Object.entries(registered).filter(([,item])=>item&&!item.disabled&&(!item.navigation||config.canNavigate)&&(!(item.seller||sellerRoute(r.name))||config.seller)));
+ };
+ const surface=()=>{
+   const route=current();
+   return config.actions && route && !sensitive.includes(route.name) &&
+     (!sellerRoute(route.name)||config.seller) && scrollFor(route.key);
  };
  const observe=()=>{
   const r=current(),p=r?.params;
   const id=({ProductDetail:p?.productId||p?.product?.id,ServiceDetail:p?.id,Store:p?.sellerId||p?.seller?.id})[r?.name];
-  return {route:r?.name,id:uuid(id)?id:undefined,pages:Object.keys(config.pages),
+  return {route:r?.name,scrollable:!!surface()?.ref?.current,id:uuid(id)?id:undefined,pages:Object.keys(config.pages),
   controls:Object.entries(controls()).slice(0,40).map(([key,x])=>({id:key,label:x.label,kind:x.kind||"tap",options:x.options?.slice(0,30)})),
   ...(config.cart?{cartCount:cart().itemCount}:{}),seller:config.seller};
  };
@@ -96,7 +101,8 @@ export function device({config,signal,ctx,user,cart,confirm,active}){
   if(name==="get_cart")return config.cart?done("Your cart has "+cart().itemCount+" items.",{detail:items().slice(0,15)}):fail("Cart controls are disabled.");
   if(["add_to_cart","update_cart"].includes(name))return cartAction(name,a);
   if(name==="open_result"){
-   if(!groups[a.kind]?.some?.(x=>x.id===a.id)||!uuid(a.id))return fail("Please select a result from the list.");
+   if(!["products","services","stores","bookings","orders"].includes(a.kind)||!groups[a.kind]?.some?.(x=>x.id===a.id)||!uuid(a.id))return fail("Please select a result from the list.");
+   if(["orders","bookings"].includes(a.kind)&&(!user||!config.personal))return fail("Personal tools are unavailable.");
    if(a.kind==="bookings")return navigate("Bookings",{bookingId:a.id},p=>p.bookingId===a.id);
    if(a.kind==="orders"){
     const {data}=await supabase.from("express_orders").select("*").eq("user_id",user?.id).eq("id",a.id).maybeSingle();
@@ -114,6 +120,21 @@ export function device({config,signal,ctx,user,cart,confirm,active}){
    if(a.bookings)return navigate("Bookings");
    if(a.service_id)return uuid(a.service_id)?navigate("ServiceDetail",{id:a.service_id},p=>p.id===a.service_id):fail("Choose an available service.");
    return navigate("Services",{query:clean(a.query),location:clean(a.location)});
+  }
+  if(name==="scroll"){
+   const target=surface(),view=target?.ref?.current;
+   if(!view||!["up","down","top","bottom"].includes(a.direction))return fail("I can’t scroll this screen.");
+   const {y,height}=target.position.current;
+   if(a.direction==="bottom"&&view.scrollToEnd)view.scrollToEnd({animated:true});
+   else {
+     const offset=a.direction==="top"?0:Math.max(0,y+height*(a.direction==="up"?-0.8:0.8));
+     if(a.direction==="bottom")return fail("I can’t scroll to the end here.");
+     if(view.scrollToOffset)view.scrollToOffset({offset,animated:true});
+     else if(view.scrollTo)view.scrollTo({y:offset,animated:true});
+     else return fail("I can’t scroll this screen.");
+   }
+   return await wait(()=>surface()===target&&target.position.current.y!==y)
+     ?done("Scrolled "+a.direction+"."):fail("The page didn’t move.");
   }
   if(name==="go_back"){
    const key=current()?.key;
@@ -145,14 +166,14 @@ export function device({config,signal,ctx,user,cart,confirm,active}){
    if(current()?.key!==route||!live||live.label!==control.label||live.options&&!live.options.includes(value))return fail("The screen changed. Please try again.");
    const result=await live.run(value);
    if(result===false)return fail("The action didn’t complete.");
-   if(control.check&&!await wait(()=>control.check(controls()[key],value)))return fail("I couldn’t verify the change.");
+   if(control.check&&!await wait(()=>current()?.key===route&&control.check(actionsFor(route)[key],value)))return fail("I couldn’t verify the change.");
    return done(control.label+" · "+(control.check?"updated":"action requested")+".",{label:control.label,stop:!!control.stop});
   }
-  if(["point_to_element","scroll","scroll_to","dismiss_overlay","filter_catalog","search_products","get_product_details","get_store_details","get_store_products","search_stores","get_product_reviews","get_store_reviews"].includes(name)){
+  if(["point_to_element","scroll_to","dismiss_overlay","filter_catalog","search_products","get_product_details","get_store_details","get_store_products","search_stores","get_product_reviews","get_store_reviews"].includes(name)){
     if(!config.actions&&!name.includes("search"))return fail("Screen actions are disabled.");
     if(name==="point_to_element"&&!ctx.getGroundingRef(a.element)?.current)return fail("That control isn’t visible.");
     const result=await executeToolCall({name,args:a},ctx);
-    return {...result,message:result.message||result.label};
+    return {...result,message:result.message||result.note||result.label};
   }
   return fail("That action isn’t supported on this screen.");
  }

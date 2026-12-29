@@ -10,6 +10,7 @@
 // generative-UI pipeline — product cards, navigation, screen grounding — works
 // fully offline and can be swapped to a real LLM by replacing planTurn().
 
+import { catalogIntent, matchingProducts } from "../../supabase/functions/ai-assistant/catalog";
 import { supabase, callEdgeFunction, cancelEdgeFunction } from "../lib/supabase";
 import { AGENT_TOOLS, AGENT_TOOL_NAMES } from "../tools/agentTools";
 
@@ -995,6 +996,7 @@ export const queryCatalog = async (args = {}) => {
   const order = orderMap[sort] || orderMap.popular;
 
   const { phrase, tokens } = tokenizeQuery(query);
+  const intent = catalogIntent(tokens);
   const hasTextQuery = phrase.length > 0;
 
   let dbQuery = supabase
@@ -1013,7 +1015,7 @@ export const queryCatalog = async (args = {}) => {
   // do the final ranking in JS.
   if (hasTextQuery) {
     const orClauses = [];
-    for (const tok of tokens) {
+    for (const tok of intent.lookup) {
       const safe = String(tok)
         .replace(/[%(),]/g, " ")
         .trim();
@@ -1051,7 +1053,7 @@ export const queryCatalog = async (args = {}) => {
     // Re-rank: products with tag overlap come first, then phrase title
     // hits, then per-token title hits, then per-token category hits.
     // The DB sort is the tie-breaker (stable sort preserves it).
-    const scored = products
+    const scored = matchingProducts(products, intent)
       .map((p, idx) => ({
         p,
         idx,

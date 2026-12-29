@@ -1,4 +1,5 @@
 /// <reference lib="deno.ns" />
+import { catalogIntent, matchingProducts, handsetLookup } from "./catalog.js";
 import {instruction,assistantTools,rankProducts,readPolicy} from "./assistant.ts";
 // ── ai-assistant edge function ───────────────────────────────────────────────
 // OpenRouter-backed agent loop for the in-app AI assistant.
@@ -1039,6 +1040,7 @@ const runCatalogTool = async (writeClient, args) => {
     : `id,title,price,discount,thumbnail,thumbnails,category,tags,rating,total_ratings,sold_count,quantity,track_inventory,allow_backorder,sizes,colors,seller_id!inner(is_active,id,name,avatar,rating,total_ratings,badges,is_verified,slug)`;
 
   const { phrase, tokens } = tokenizeCatalogQuery(args?.query);
+  const intent = catalogIntent(tokens);
   const hasTextQuery = phrase.length > 0;
 
   // Fetch a wider window when we're going to re-rank. Capped at 50 rows to
@@ -1059,7 +1061,7 @@ const runCatalogTool = async (writeClient, args) => {
   // and lets us do the final ranking in JS.
   if (hasTextQuery) {
     const orClauses: string[] = [];
-    for (const tok of tokens) {
+    for (const tok of intent.lookup) {
       const safe = String(tok)
         .replace(/[%(),]/g, " ")
         .trim();
@@ -1099,7 +1101,7 @@ const runCatalogTool = async (writeClient, args) => {
   const { data, error } = await query;
   if (error) throw new Error(error.message);
 
-  const rows=rankProducts(data||[],args,p=>hasTextQuery?scoreProductForCatalogQuery(p,phrase,tokens):0).slice(0,limit);
+  const rows=rankProducts(matchingProducts(data||[],intent),args,p=>hasTextQuery?scoreProductForCatalogQuery(p,phrase,tokens):0).slice(0,limit);
   const products = rows.map((p) => ({
     id: p.id,
     title: p.title,
@@ -1112,6 +1114,7 @@ const runCatalogTool = async (writeClient, args) => {
     total_ratings: p.total_ratings ?? 0,
     sold_count: p.sold_count ?? 0,
     sizes:p.sizes, colors:p.colors, quantity:p.quantity,
+    track_inventory:p.track_inventory, allow_backorder:p.allow_backorder,
     // Embedded seller (id/name/avatar) — same shape the local planner's
     // queryCatalog returns, so the product cards render identically.
     seller_id: p.seller_id || null,
@@ -1591,7 +1594,7 @@ serve(async (req) => {
     try {
       const authHeader = req.headers.get("Authorization") ?? "";
       const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
-      if (jwt) {
+      if (jwt && policy.personal !== false) {
         const {
           data: { user },
           error,
@@ -1608,19 +1611,19 @@ serve(async (req) => {
             .maybeSingle();
           if (profile) {
             userProfile = profile as Record<string, unknown>;
-          } else if (clientProfile && typeof clientProfile === "object") {
+          } else if (policy.personal !== false && clientProfile && typeof clientProfile === "object") {
             // Client-supplied profile (fresh from the device) as fallback.
             userProfile = clientProfile as Record<string, unknown>;
           }
         }
-      } else if (clientProfile && typeof clientProfile === "object") {
+      } else if (policy.personal !== false && clientProfile && typeof clientProfile === "object") {
         // No JWT but client supplied a profile — use it for context only.
         userProfile = clientProfile as Record<string, unknown>;
       }
     } catch {
       // Auth/profile failures are non-fatal — the assistant still works
       // without personalization context.
-      if (clientProfile && typeof clientProfile === "object") {
+      if (policy.personal !== false && clientProfile && typeof clientProfile === "object") {
         userProfile = clientProfile as Record<string, unknown>;
       }
     }
@@ -1956,6 +1959,21 @@ serve(async (req) => {
     let filters;
     const budget=agent?Math.max(1,Math.min(8,Number(policy.steps)||5,Number(agent.remaining)||1)):MAX_AGENT_ITERATIONS;
     const extras=(iterations:number)=>agent?{iterations,services,stores,filters,searches}:{};
+    const lookup = agent && !hasVisionImage && !agent.observations?.length
+      ? handsetLookup(message) : null;
+    if (lookup) {
+      filters = { query: lookup, limit: 8 };
+      const result = await runCatalogTool(writeClient, { ...filters, ranking: policy.ranking });
+      searches.push({ name: "search_products", label: "Searched catalog", status: "done" });
+      const count = result.products.length;
+      return serveCors({
+        success: true,
+        reply: count === 0 ? "I couldn’t find a matching phone in the catalog."
+          : count === 1 ? "I found one matching phone. Tap it for specs and available options."
+          : "I found "+count+" matching phones. You can compare them below.",
+        products: result.products, toolCalls: [], ...extras(1),
+      });
+    }
     for (let iteration = 0; iteration < budget; iteration += 1) {
       const res = await callWithModelFallback(chatMessages, {
         tools,
@@ -2025,7 +2043,10 @@ serve(async (req) => {
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result.summary+JSON.stringify(result.products.map(p=>({id:p.id,title:p.title,sizes:p.sizes,colors:p.colors,seller:p.seller_id?.id}))),
+              content: result.summary+"\n"+JSON.stringify(result.products.map(p=>({
+                id:p.id,title:p.title,finalPrice:Math.round(p.price*(100-p.discount))/100,
+                sizes:p.sizes,colors:p.colors,seller:p.seller_id?.id
+              }))),
             });
           } catch (e) {
             record(false);
@@ -2076,8 +2097,8 @@ serve(async (req) => {
           try {
             const result = await runGetStoreDetails(writeClient, args);
             if(result.store){
-              const {id,name,avatar,rating,is_verified,location}=result.store;
-              stores.push({id,name,avatar,rating,is_verified,location});
+              const {id,name,avatar,rating,total_ratings,is_verified,location}=result.store;
+              stores.push({id,name,avatar,rating,total_ratings,is_verified,location});
             }
             record(!!result.ok);
             chatMessages.push({
@@ -2130,7 +2151,8 @@ serve(async (req) => {
           const matches=(data||[]).map(({reviews,...s}:any)=>({...s,total_ratings:reviews.length,rating:reviews.reduce((n:number,r:any)=>n+r.rating,0)/(reviews.length||1)}));
           const score=(s:any)=>Number(s.title.toLowerCase().includes(term.toLowerCase()))*10+(policy.ranking==="relevance"?0:s.rating*Math.min(1,s.total_ratings/5)+Number(s.seller.is_verified)+Number(!!s.hours.length));
           matches.sort((a,b)=>score(b)-score(a));
-          services.push(...matches.slice(0,8));
+          services.push(...matches.slice(0,8).map(({id,title,pricing,price,rating,total_ratings,seller,area}) =>
+            ({id,title,pricing,price,rating,total_ratings,seller:{name:seller.name},area:{location:area.location}})));
           chatMessages.push({role:"tool",tool_call_id:call.id,content:error?"Services unavailable":JSON.stringify(matches.slice(0,8).map(({media,...s})=>s))});
           continue;
         }
@@ -2274,7 +2296,9 @@ serve(async (req) => {
     const data = res.ok ? await res.json() : null;
     const reply =
       data?.choices?.[0]?.message?.content?.trim() ||
-      "I put together some results for you — take a look!";
+      (products.length || services.length || stores.length
+        ? "Here’s what I found."
+        : "I couldn’t verify a result. Please try a more specific request.");
 
     debug.actualModel = typeof data?.model === "string" ? data.model : null;
     traceDebug(`Actual response model: ${debug.actualModel || "not reported"}`);

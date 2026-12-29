@@ -28,7 +28,7 @@ export function remember(messages){
 }
 export function references(groups){
  return Object.fromEntries(["products","services","stores"].filter(k=>groups[k]?.length).map(k=>[k,groups[k].map(x=>({
- id:x.id,title:String(x.title||x.name||"").slice(0,90),price:x.price,pricing:x.pricing,rating:x.rating,
+ id:x.id,title:String(x.title||x.name||"").slice(0,90),price:x.price,discount:x.discount,pricing:x.pricing,rating:x.rating,
  seller_id:x.seller_id?.id||x.seller_id
  }))]));
 }
@@ -38,6 +38,13 @@ export function quickPlan(text,groups,config){
  if(/^(go back|back|previous page)$/.test(t))return call("go_back");
  if(/^(show |list |check |track )?my (recent )?(orders|bookings)$/.test(t))return call(t.endsWith("orders")?"get_my_orders":"get_my_bookings");
  if(/^(scroll|move) (up|down)$/.test(t))return call("scroll",{direction:t.split(" ")[1]});
+ const comparison=t.match(/^compare(?: the)?(?: (?:first|top) (two|three|four|[2-4]))?(?: (products|services|these|them|results))?$/);
+ if(comparison){
+   const choices=["products","services"].filter(k=>groups[k]?.length&&(!["products","services"].includes(comparison[2])||comparison[2]===k));
+   if(choices.length!==1)return {reply:"Which products or services should I compare?"};
+   const kind=choices[0], count=({two:2,three:3,four:4})[comparison[1]]||Number(comparison[1])||4;
+   return call("compare_results",{kind,ids:groups[kind].slice(0,count).map(x=>x.id)});
+ }
  const ordinal=t.match(/^(?:open|show me|view) (?:the )?(first|second|third|fourth|fifth|sixth|seventh|eighth|[1-8])(?: (one|product|store|service|booking|order))?$/);
  if(ordinal){
  const choices=kinds.filter(k=>groups[k]?.length&&(!ordinal[2]||ordinal[2]==="one"||k===ordinal[2]+"s"));
@@ -67,7 +74,7 @@ export async function runTurn({text,image,history,config,plan,execute,observe,si
  const groups={...memory,...results};
  const state=observe();
  progress(local?"Checking the app…":observations.length?"Checking the result…":"Looking into your request…");
- const response=local||await plan({version:2,remaining,state,results:references(groups),observations});
+ const response=local||await plan({version:2,remaining,state,results:references(groups),filters:results.filters,observations});
  guard();
  remaining-=Math.max(1,Math.min(remaining,Number(response.iterations)||1));
  for(const k of kinds){
@@ -96,7 +103,10 @@ export async function runTurn({text,image,history,config,plan,execute,observe,si
  const {status,message,detail,label}=result;
  tools.push({name:call.name,status,label:label||call.name.replaceAll("_"," "),message});
  for(const k of kinds)if(result[k])results[k]=result[k];
- if(result.comparison)results.comparison=result.comparison;
+ if(result.comparison){
+   results.comparison=result.comparison;
+   for(const k of kinds)if(k!==result.comparison)delete results[k];
+ }
  observations.push({name:call.name,status,message,detail});
  if(status!=="done"||result.stop)return finish(message);
  }

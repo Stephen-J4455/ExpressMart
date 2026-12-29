@@ -37,7 +37,6 @@ import { useNavigation } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Markdown from "react-native-markdown-display";
 import { useAuth } from "../context/AuthContext";
-import { useCart } from "../context/CartContext";
 import { useTheme } from "../context/ThemeContext";
 import { useAppStyles } from "../hooks/useAppStyles";
 import { useGrounding } from "../hooks/useGrounding";
@@ -45,6 +44,7 @@ import { useUserProfile } from "../hooks/useUserProfile";
 import { useTagAIAssistant } from "../context/TagAIAssistantContext";
 import { useToast } from "../context/ToastContext";
 import { radius } from "../theme/colors";
+import { TagAIResults } from "../components/tagai/TagAIResults";
 import { TagAIProductCardRow } from "../components/tagai/TagAIProductCard";
 import { ThinkingTrace } from "../components/tagai/ThinkingTrace";
 import { ThinkingOrb } from "@mhaadi/thinking-orbs-native";
@@ -100,15 +100,15 @@ const SUGGESTIONS = [
   },
   {
     icon: "location",
-    title: "Point at the UI",
-    subtitle: "“where is my coupon code box?”",
-    prompt: "Where is my coupon code box?",
+    title: "Find services",
+    subtitle: "“photographers in Accra”",
+    prompt: "Find a photographer in Accra",
   },
   {
-    icon: "pricetag",
-    title: "Hunt deals",
-    subtitle: "“show me today's deals”",
-    prompt: "Show me today's deals",
+    icon: "receipt-outline",
+    title: "Track orders",
+    subtitle: "“show my recent orders”",
+    prompt: "Show my recent orders",
   },
 ];
 
@@ -335,7 +335,7 @@ const ToolChips = ({ tools }) => {
       {tools.map((tool, i) => {
         const meta = TOOL_META[tool.name] || {
           icon: "flash",
-          label: tool.name,
+          label: tool.label || tool.name.replaceAll("_"," "),
         };
         const isError = tool.status === "error";
         return (
@@ -378,7 +378,6 @@ export const TagAIAssistantScreen = () => {
   // Markdown theme for assistant replies (same pattern as ProductDetailScreen)
   const markdownStyles = useAppStyles(buildTagAIMarkdownStyles);
   const { user, profile: authProfile } = useAuth();
-  const { addToCart } = useCart();
   const toast = useToast();
   const {
     messages,
@@ -386,6 +385,7 @@ export const TagAIAssistantScreen = () => {
     thinkingTrail,
     sendMessage,
     clearChat,
+    openResult,
     cancelRequest,
   } = useTagAIAssistant();
   const { profile: algoProfile } = useUserProfile();
@@ -408,7 +408,7 @@ export const TagAIAssistantScreen = () => {
     return String(name).split(" ")[0];
   }, [authProfile?.full_name, user?.email]);
 
-  /** Send a message through the agent loop, wiring navigation + cart. */
+  /** Send the question with optional image and personalization context. */
   const handleSend = useCallback(
     (text) => {
       const trimmed = (text ?? input).trim();
@@ -416,23 +416,13 @@ export const TagAIAssistantScreen = () => {
       setInput("");
       sendMessage(trimmed, {
         image: visionImage,
-        navigateTo: (route, params) => navigation.navigate(route, params),
-        addProductToCart: async (product, qty) => {
-          await addToCart(product, qty);
-        },
-        // Pass the user's algorithmic profile so the AI assistant can
-        // personalize recommendations (price band, preferred tags, etc.).
         userProfile: algoProfile || null,
-        // No local cache needed — the service resolves product ids straight
-        // from the catalog via resolveProductById when this is omitted.
       });
       setVisionImage(null);
     },
     [
       input,
       isThinking,
-      navigation,
-      addToCart,
       sendMessage,
       visionImage,
       processingImage,
@@ -559,12 +549,25 @@ export const TagAIAssistantScreen = () => {
               </Markdown>
             </View>
             {/* Generative UI — interactive product cards from tool results */}
-            <TagAIProductCardRow products={item.products} />
+            {!item.comparison && <TagAIProductCardRow products={item.products} />}
+            <TagAIResults message={item} openResult={openResult} disabled={isThinking} />
+            {!item.comparison && !isThinking && item.id===messages.at(-1)?.id &&
+              ["products","services"].map(kind => {
+                const count = Math.min(4,item[kind]?.length || 0);
+                if (count < 2) return null;
+                const prompt = "Compare the first "+count+" "+kind;
+                return (
+                  <Pressable key={kind} accessibilityRole="button" onPress={()=>sendMessage(prompt)}
+                    style={{alignSelf:"flex-start",paddingVertical:12}}>
+                    <Text style={{color:colors.primary,fontWeight:"600"}}>{prompt}</Text>
+                  </Pressable>
+                );
+              })}
           </View>
         </View>
       );
     },
-    [colors, styles, markdownStyles, thinkingTrail],
+    [colors, styles, markdownStyles, openResult, isThinking, messages, sendMessage],
   );
 
   const keyExtractor = useCallback((item) => item.id, []);
@@ -646,8 +649,7 @@ export const TagAIAssistantScreen = () => {
               Hey, {firstName}! 👋
             </Text>
             <Text style={[styles.heroSubtitle, { color: colors.muted }]}>
-              Start searching by product, or tap a suggestion to see what I can
-              do.
+              Find products and services, compare options, or check your orders.
             </Text>
             <View style={styles.suggestionGrid}>
               {SUGGESTIONS.map((s) => (
