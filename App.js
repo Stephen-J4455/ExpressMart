@@ -34,7 +34,6 @@ import { subscribeTabBarVisibility } from "./src/utils/tabBarAutoHide";
 import { radius } from "./src/theme/colors";
 import * as Linking from "expo-linking";
 import { useResponsive } from "./src/hooks/useResponsive";
-import { useAppStyles } from "./src/hooks/useAppStyles";
 import { WebSidebar } from "./src/components/WebSidebar";
 import { AuthProvider, useAuth } from "./src/context/AuthContext";
 import { ThemeProvider, useTheme } from "./src/context/ThemeContext";
@@ -64,6 +63,7 @@ import { Services, ServiceDetail } from "./src/services/marketplace/Catalog";
 import { ServiceStudio } from "./src/services/marketplace/Studio";
 import { Bookings } from "./src/services/marketplace/Bookings";
 import { ProductDetailScreen } from "./src/screens/ProductDetailScreen";
+import { AuthTransitionProvider, AuthLayout, AuthButton } from "./src/components/AuthLayout";
 import { AuthScreen } from "./src/screens/AuthScreen";
 import { OnboardingScreen } from "./src/screens/OnboardingScreen";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -766,65 +766,16 @@ const LoginRequiredScreen = ({
   title = "Login required",
   message = "Please sign in to use this feature.",
 }) => {
-  const { colors } = useTheme();
-  const styles = useAppStyles((c) =>
-    StyleSheet.create({
-      container: {
-        flex: 1,
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 24,
-        backgroundColor: c.background,
-      },
-      title: {
-        marginTop: 12,
-        fontSize: 24,
-        fontWeight: "800",
-        color: c.dark,
-      },
-      message: {
-        marginTop: 8,
-        textAlign: "center",
-        color: c.muted,
-        fontSize: 15,
-        lineHeight: 22,
-        maxWidth: 360,
-      },
-      button: {
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        borderRadius: 14,
-        marginTop: 24,
-        backgroundColor: "#FF5A79",
-        paddingHorizontal: 20,
-        paddingVertical: 14,
-      },
-      buttonText: {
-        color: "#fff",
-        fontSize: 15,
-        fontWeight: "700",
-      },
-    }),
-  );
   return (
-    <View style={styles.container}>
-      <Ionicons name="lock-closed-outline" size={52} color={colors.primary} />
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.message}>{message}</Text>
-      <Pressable
-        style={styles.button}
-        onPress={() =>
-          navigation.navigate("Auth", {
-            redirectTo: routeName,
-            redirectParams: routeParams,
-          })
-        }
-      >
-        <Ionicons name="log-in-outline" size={18} color="#fff" />
-        <Text style={styles.buttonText}>Login to continue</Text>
-      </Pressable>
-    </View>
+    <AuthLayout title={title} subtitle={message}
+      back={navigation.canGoBack() ? () => navigation.goBack() : undefined}>
+      <AuthButton label="Sign in to continue" onPress={() =>
+        navigation.navigate("Auth", {
+          redirectTo: routeName,
+          redirectParams: routeParams,
+        })
+      } />
+    </AuthLayout>
   );
 };
 
@@ -1418,6 +1369,7 @@ const AuthenticatedApp = () => {
         force={updateInfo?.force_update}
         onClose={() => setUpdateVisible(false)}
       />
+      <AuthTransitionProvider>
       <Stack.Navigator
         screenLayout={
           Platform.OS === "web" ? WebStackScreenTransition : undefined
@@ -1495,6 +1447,7 @@ const AuthenticatedApp = () => {
         <Stack.Screen name="PrivacyPolicy" component={PrivacyPolicyScreen} />
         <Stack.Screen name="TagAI" component={TagAIAssistantScreen} />
       </Stack.Navigator>
+      </AuthTransitionProvider>
     </NotificationProvider>
   );
 };
@@ -1636,7 +1589,7 @@ const OnboardingGate = ({ children }) => {
 // switches, React Navigation never re-renders its screens, and memoized
 // children (e.g. FeedScreen's ReelItem) skip the re-render — leaving some
 // parts stuck on the old theme.
-const NavigationWithTheme = ({ serviceId }) => {
+const NavigationWithTheme = ({ serviceId, authPage }) => {
   const { colors, isDark } = useTheme();
   // The nav theme is derived from the context palette (stable reference per
   // theme). We do NOT set a `key` on NavigationContainer — that would remount
@@ -1655,7 +1608,7 @@ const NavigationWithTheme = ({ serviceId }) => {
       ref={navigationRef}
       theme={theme}
       linking={navigationLinking}
-      initialState={Platform.OS === "web" && serviceId ? {
+      initialState={Platform.OS === "web" && authPage ? { index: 0, routes: [{ name: authPage }] } : Platform.OS === "web" && serviceId ? {
         index: 1,
         routes: [{ name: "Main" }, { name: "ServiceDetail", params: { id: serviceId } }],
       } : undefined}
@@ -1688,7 +1641,7 @@ function PaystackVerificationWatcher() {
   return null;
 }
 
-export default function App({ serviceId } = {}) {
+export default function App({ serviceId, authPage } = {}) {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
@@ -1706,7 +1659,7 @@ export default function App({ serviceId } = {}) {
                       <ChatProvider>
                         <AdsProvider>
                           <DeepLinkHandler />
-                          <NavigationWithTheme serviceId={serviceId} />
+                          <NavigationWithTheme serviceId={serviceId} authPage={authPage} />
                         </AdsProvider>
                       </ChatProvider>
                     </OrderProvider>

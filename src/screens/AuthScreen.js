@@ -1,25 +1,19 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { Keyboard, Platform, Text, View } from "react-native";
+import Animated, {
+  FadeInDown,
+  useReducedMotion,
+} from "react-native-reanimated";
+import { useIsFocused } from "@react-navigation/native";
 import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { StatusBar } from "expo-status-bar";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
-import { radius } from "../theme/colors";
+  AuthLayout,
+  AuthField,
+  AuthButton,
+  AuthLink,
+  useAuthTransition,
+} from "../components/AuthLayout";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
-import { useAppStyles } from "../hooks/useAppStyles";
-import { useResponsive } from "../hooks/useResponsive";
 import * as Linking from "expo-linking";
 
 import * as WebBrowser from "expo-web-browser";
@@ -42,57 +36,55 @@ export const AuthScreen = ({ navigation, route }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [appleLoading, setAppleLoading] = useState(false);
-  const { isWide } = useResponsive();
+  const reduce = useReducedMotion();
+  const focused = useIsFocused();
+  const finish = useAuthTransition();
   const isIOS = Platform.OS === "ios";
 
   const { colors: themeColors } = useTheme();
-  const styles = useAppStyles((c) => buildAuthStyles(c));
-  const { width: screenWidth } = useWindowDimensions();
-
   const { signIn, signUp, isAuthenticated } = useAuth();
   const toast = useToast();
   const redirectHandledRef = useRef(false);
   const oauthCallbackInFlightRef = useRef(false);
   const handledOAuthCallbackUrlRef = useRef(null);
-  const authTransitionX = useRef(new Animated.Value(0)).current;
-
-  const switchAuthMode = useCallback(
-    (nextIsLogin) => {
-      if (nextIsLogin === isLogin) return;
-      const direction = nextIsLogin ? -1 : 1;
-
-      Animated.timing(authTransitionX, {
-        toValue: direction * -screenWidth,
-        duration: 300,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }).start(() => {
-        setIsLogin(nextIsLogin);
-        authTransitionX.setValue(direction * screenWidth);
-        Animated.timing(authTransitionX, {
-          toValue: 0,
-          duration: 300,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }).start();
-      });
-    },
-    [authTransitionX, isLogin, screenWidth],
-  );
+  const busy = loading || googleLoading || appleLoading;
+  function switchAuthMode(next) {
+    if (next === isLogin) return;
+    Keyboard.dismiss();
+    setPassword("");
+    setIsLogin(next);
+  }
 
   const navigateAfterLogin = useCallback(() => {
+    if (
+      Platform.OS === "web" &&
+      typeof window !== "undefined" &&
+      [
+        "/login",
+        "/auth/callback",
+        "/forgot-password",
+        "/auth/reset-password",
+      ].includes(window.location.pathname)
+    ) {
+      window.history.replaceState(window.history.state, document.title, "/");
+    }
     const redirectTo = route?.params?.redirectTo;
     const redirectParams = route?.params?.redirectParams;
-    const tabScreens = new Set(["Home", "Categories", "Feed", "Cart", "Account"]);
+    const tabScreens = new Set(["Home", "Chats", "Feed", "Cart", "Account"]);
 
     if (redirectTo && tabScreens.has(redirectTo)) {
       navigation.reset({
         index: 0,
-        routes: [{ name: "Main", params: { screen: redirectTo } }],
+        routes: [
+          {
+            name: "Main",
+            params: { screen: redirectTo, params: redirectParams },
+          },
+        ],
       });
       return;
     }
@@ -100,7 +92,10 @@ export const AuthScreen = ({ navigation, route }) => {
     if (redirectTo && redirectTo !== "Auth") {
       navigation.reset({
         index: 1,
-        routes: [{ name: "Main" }, { name: redirectTo, params: redirectParams }],
+        routes: [
+          { name: "Main" },
+          { name: redirectTo, params: redirectParams },
+        ],
       });
       return;
     }
@@ -122,10 +117,12 @@ export const AuthScreen = ({ navigation, route }) => {
       return;
     }
 
-    if (redirectHandledRef.current) return;
+    if (!focused || redirectHandledRef.current) return;
     redirectHandledRef.current = true;
-    navigateAfterLogin();
-  }, [isAuthenticated, navigateAfterLogin]);
+    finish(() => {
+      if (navigation.isFocused()) navigateAfterLogin();
+    });
+  }, [isAuthenticated, focused, finish, navigation, navigateAfterLogin]);
 
   useEffect(() => {
     setIsLogin(getInitialIsLogin());
@@ -193,7 +190,6 @@ export const AuthScreen = ({ navigation, route }) => {
             await supabase.auth.exchangeCodeForSession(code);
           if (exchangeError) throw exchangeError;
           handledOAuthCallbackUrlRef.current = callbackUrl;
-          toast.success("Successfully signed in!");
           return true;
         }
 
@@ -205,7 +201,9 @@ export const AuthScreen = ({ navigation, route }) => {
           urlObj.searchParams.get("refresh_token");
 
         if (!access_token || !refresh_token) {
-          throw new Error("No authentication code or tokens found in callback URL");
+          throw new Error(
+            "No authentication code or tokens found in callback URL",
+          );
         }
 
         const { error: setError } = await supabase.auth.setSession({
@@ -215,13 +213,12 @@ export const AuthScreen = ({ navigation, route }) => {
         if (setError) throw setError;
 
         handledOAuthCallbackUrlRef.current = callbackUrl;
-        toast.success("Successfully signed in!");
         return true;
       } finally {
         oauthCallbackInFlightRef.current = false;
       }
     },
-    [isOAuthCallbackUrl, toast],
+    [isOAuthCallbackUrl],
   );
 
   // Handle OAuth callback on web
@@ -288,9 +285,11 @@ export const AuthScreen = ({ navigation, route }) => {
           if (exchangeError) throw exchangeError;
         } else {
           const access_token =
-            hashParams.get("access_token") || url.searchParams.get("access_token");
+            hashParams.get("access_token") ||
+            url.searchParams.get("access_token");
           const refresh_token =
-            hashParams.get("refresh_token") || url.searchParams.get("refresh_token");
+            hashParams.get("refresh_token") ||
+            url.searchParams.get("refresh_token");
 
           if (!access_token || !refresh_token) {
             throw new Error("No authentication tokens found in callback URL");
@@ -302,8 +301,6 @@ export const AuthScreen = ({ navigation, route }) => {
           });
           if (setSessionError) throw setSessionError;
         }
-
-        toast.success("Successfully signed in!");
       } catch (error) {
         try {
           const handled = await completeOAuthFromUrl(window.location.href);
@@ -390,10 +387,14 @@ export const AuthScreen = ({ navigation, route }) => {
       });
 
       if (error) throw error;
-      if (!data?.url) throw new Error(`Unable to start ${providerLabel} Sign-In flow`);
+      if (!data?.url)
+        throw new Error(`Unable to start ${providerLabel} Sign-In flow`);
 
       // Mobile: Open browser for OAuth
-      const result = await WebBrowser.openAuthSessionAsync(data.url, redirectTo);
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        redirectTo,
+      );
 
       if (result.type === "success" && result.url) {
         await completeOAuthFromUrl(result.url);
@@ -418,7 +419,9 @@ export const AuthScreen = ({ navigation, route }) => {
       if (Platform.OS === "ios") {
         const isAvailable = await AppleAuthentication.isAvailableAsync();
         if (!isAvailable) {
-          throw new Error("Apple Authentication is not available on this device");
+          throw new Error(
+            "Apple Authentication is not available on this device",
+          );
         }
 
         const credential = await AppleAuthentication.signInAsync({
@@ -452,8 +455,6 @@ export const AuthScreen = ({ navigation, route }) => {
                 .eq("id", data.user.id);
             }
           }
-
-          toast.success("Successfully signed in with Apple!");
         } else {
           throw new Error("No identity token returned from Apple");
         }
@@ -472,7 +473,8 @@ export const AuthScreen = ({ navigation, route }) => {
   };
 
   const handleSubmit = async () => {
-    if (!email || !password) {
+    if (busy) return;
+    if (!email.trim() || !password) {
       toast.error("Please fill in all fields");
       return;
     }
@@ -480,18 +482,25 @@ export const AuthScreen = ({ navigation, route }) => {
     setLoading(true);
     try {
       if (isLogin) {
-        const { error } = await signIn(email, password);
+        const { error } = await signIn(email.trim(), password);
         if (error) throw error;
       } else {
-        if (!fullName) {
+        if (!fullName.trim()) {
           toast.error("Please enter your full name");
           setLoading(false);
           return;
         }
-        const { error } = await signUp(email, password, fullName);
+        const { data, error } = await signUp(
+          email.trim(),
+          password,
+          fullName.trim(),
+        );
         if (error) throw error;
+        if (data?.session) return;
         switchAuthMode(true);
-        toast.success("Account created! Please sign in.");
+        toast.success(
+          "Check your email to confirm your account, then sign in.",
+        );
       }
     } catch (error) {
       toast.error(error.message || "Authentication failed");
@@ -501,461 +510,102 @@ export const AuthScreen = ({ navigation, route }) => {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={["left", "right", "bottom"]}>
-      <StatusBar style="light" translucent backgroundColor="transparent" />
-      {/* Subtle background circles */}
-      <View style={styles.bgCircle1} />
-      <View style={styles.bgCircle2} />
-      <View style={styles.bgCircle3} />
-      <View style={styles.bgCircle4} />
-      <View style={styles.bgCircle5} />
-      <View style={styles.bgCircle6} />
-
-      <KeyboardAwareScrollView
-        style={styles.content}
-          contentContainerStyle={[
-            styles.scrollContent,
-            isWide && { maxWidth: 480, alignSelf: "center", width: "100%" },
-          ]}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          bottomOffset={24}
-          extraKeyboardSpace={16}
-          mode="insets"
-          disableScrollOnKeyboardHide
-        >
-          <Animated.View
-            style={[
-              styles.authTransition,
-              {
-                transform: [{ translateX: authTransitionX }],
-              },
-            ]}
-          >
-          {/* Header */}
-          <View style={[styles.header, !isLogin && styles.signupHeader]}>
-            {isLogin && (
-              <View style={styles.topBar}>
-                <View style={styles.topBarSpacer} />
-                <Ionicons name="ellipsis-horizontal" size={20} color="#fff" />
-              </View>
-            )}
-            <View style={styles.brandLabelContainer}>
-              <Text style={styles.brandLabel}>TAGIT</Text>
-            </View>
-            <Text style={styles.title}>
-              {isLogin ? "Welcome back\nSign in to continue" : "Create your\naccount"}
-            </Text>
-            <Text style={styles.subtitle}>
-              {isLogin
-                ? "Access your account and keep shopping."
-                : "Join Tagit and start shopping."}
-            </Text>
-          </View>
-
-          {/* Form */}
-          <View style={styles.form}>
-            <View style={styles.sheetHandle} />
-            {!isLogin && (
-              <View style={styles.inputContainer}>
-                <Ionicons
-                  name="person-outline"
-                  size={20}
-                  color={themeColors.muted}
-                  style={styles.inputIcon}
-                />
-                <TextInput
-                  style={styles.input}
-                  placeholder="Full Name"
-                  value={fullName}
-                  onChangeText={setFullName}
-                  autoCapitalize="words"
-                  placeholderTextColor={themeColors.muted}
-                />
-              </View>
-            )}
-
-            <View style={styles.inputContainer}>
-              <Ionicons
-                name="mail-outline"
-                size={20}
-                color={themeColors.muted}
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Email"
-                value={email}
-                onChangeText={setEmail}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholderTextColor={themeColors.muted}
-              />
-            </View>
-
-            <View style={styles.inputContainer}>
-              <Ionicons
-                name="lock-closed-outline"
-                size={20}
-                color={themeColors.muted}
-                style={styles.inputIcon}
-              />
-              <TextInput
-                style={styles.input}
-                placeholder="Password"
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry={!showPassword}
-                placeholderTextColor={themeColors.muted}
-              />
-              <Pressable onPress={() => setShowPassword(!showPassword)}>
-                <Ionicons
-                  name={showPassword ? "eye-outline" : "eye-off-outline"}
-                  size={20}
-                  color={themeColors.muted}
-                />
-              </Pressable>
-            </View>
-
-            {isLogin && (
-              <Pressable
-                style={styles.forgotPassword}
+    <AuthLayout
+      title={isLogin ? "Welcome back" : "Join Tagit"}
+      subtitle={
+        isLogin
+          ? "Sign in to pick up where you left off."
+          : "One account to shop, book and sell."
+      }
+      mode={isLogin}
+      switchMode={switchAuthMode}
+      busy={busy}
+      back={() =>
+        navigation.canGoBack()
+          ? navigation.goBack()
+          : navigation.replace("Main")
+      }
+    >
+      <Animated.View
+        key={isLogin ? "login" : "signup"}
+        entering={reduce ? undefined : FadeInDown.duration(200)}
+        style={{ gap: 16 }}
+      >
+        {!isLogin && (
+          <AuthField
+            label="Full name"
+            icon="person-outline"
+            placeholder="Your full name"
+            value={fullName}
+            onChangeText={setFullName}
+            autoCapitalize="words"
+            autoComplete="name"
+          />
+        )}
+        <AuthField
+          label="Email"
+          icon="mail-outline"
+          placeholder="you@example.com"
+          value={email}
+          onChangeText={setEmail}
+          keyboardType="email-address"
+          autoComplete="email"
+        />
+        <AuthField
+          label="Password"
+          secret
+          placeholder={isLogin ? "Enter your password" : "Create a password"}
+          value={password}
+          onChangeText={setPassword}
+          autoComplete={isLogin ? "current-password" : "new-password"}
+          returnKeyType="done"
+          onSubmitEditing={handleSubmit}
+          action={
+            isLogin && (
+              <AuthLink
+                label="Forgot password?"
+                disabled={busy}
                 onPress={() => navigation.navigate("ForgotPassword")}
-              >
-                <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
-              </Pressable>
-            )}
-
-            <Pressable
-              style={[styles.submitButton, loading && styles.buttonDisabled]}
-              onPress={handleSubmit}
-              disabled={loading}
-            >
-              <View style={styles.buttonContent}>
-                {loading ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <>
-                    <Ionicons
-                      name={isLogin ? "log-in" : "person-add"}
-                      size={20}
-                      color="#fff"
-                    />
-                    <Text style={styles.buttonText}>
-                      {isLogin ? "Sign In" : "Create Account"}
-                    </Text>
-                  </>
-                )}
-              </View>
-            </Pressable>
-
-            <View style={styles.divider}>
-              <View style={styles.dividerLine} />
-              <Text style={styles.dividerText}>OR</Text>
-              <View style={styles.dividerLine} />
-            </View>
-
-            <Pressable
-              style={[styles.socialButton, googleLoading && { opacity: 0.7 }]}
-              onPress={handleGoogleLogin}
-              disabled={googleLoading || appleLoading || loading}
-            >
-              {googleLoading ? (
-                <ActivityIndicator color={themeColors.dark} />
-              ) : (
-                <>
-                  <Ionicons name="logo-google" size={20} color="#EA4335" />
-                  <Text style={styles.socialButtonText}>
-                    Continue with Google
-                  </Text>
-                </>
-                )}
-            </Pressable>
-
-            {isIOS && (
-              <Pressable
-                style={[styles.socialButton, appleLoading && { opacity: 0.7 }]}
-                onPress={handleAppleLogin}
-                disabled={appleLoading || googleLoading || loading}
-              >
-                {appleLoading ? (
-                  <ActivityIndicator color={themeColors.dark} />
-                ) : (
-                  <>
-                    <Ionicons name="logo-apple" size={20} color="#000000" />
-                    <Text style={styles.socialButtonText}>Continue with Apple</Text>
-                  </>
-                )}
-              </Pressable>
-            )}
-          </View>
-
-          {/* Footer */}
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>
-              {isLogin ? "Don't have an account?" : "Already have an account?"}
-            </Text>
-            <Pressable onPress={() => switchAuthMode(!isLogin)}>
-              <Text style={styles.footerLink}>
-                {isLogin ? "Sign Up" : "Sign In"}
-              </Text>
-            </Pressable>
-          </View>
-          </Animated.View>
-      </KeyboardAwareScrollView>
-    </SafeAreaView>
+              />
+            )
+          }
+        />
+        <AuthButton
+          label={isLogin ? "Sign in" : "Create account"}
+          onPress={handleSubmit}
+          disabled={busy}
+          loading={loading}
+        />
+      </Animated.View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+        <View
+          style={{ height: 1, flex: 1, backgroundColor: themeColors.border }}
+        />
+        <Text style={{ color: themeColors.muted, fontSize: 13 }}>
+          or continue with
+        </Text>
+        <View
+          style={{ height: 1, flex: 1, backgroundColor: themeColors.border }}
+        />
+      </View>
+      <View style={{ gap: 12 }}>
+        <AuthButton
+          provider="google"
+          label="Google"
+          onPress={handleGoogleLogin}
+          loading={googleLoading}
+          disabled={busy}
+        />
+        {isIOS && (
+          <AuthButton
+            provider="apple"
+            label="Apple"
+            onPress={handleAppleLogin}
+            loading={appleLoading}
+            disabled={busy}
+          />
+        )}
+      </View>
+    </AuthLayout>
   );
 };
-
-const buildAuthStyles = (c) =>
-  StyleSheet.create({ 
-  container: {
-    flex: 1,
-    backgroundColor: c.surface,
-  },
-  // Subtle background circles
-  bgCircle1: {
-    position: "absolute",
-    width: 200,
-    height: 200,
-    borderRadius: 100,
-    backgroundColor: `${c.primary}35`,
-    top: -50,
-    right: -50,
-  },
-  bgCircle2: {
-    position: "absolute",
-    width: 150,
-    height: 150,
-    borderRadius: 75,
-    backgroundColor: `${c.accent}30`,
-    top: 200,
-    left: -40,
-  },
-  bgCircle3: {
-    position: "absolute",
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: `${c.primary}28`,
-    bottom: 100,
-    right: -30,
-  },
-  bgCircle4: {
-    position: "absolute",
-    width: 180,
-    height: 180,
-    borderRadius: 90,
-    backgroundColor: `${c.accent}25`,
-    bottom: 50,
-    left: -60,
-  },
-  bgCircle5: {
-    position: "absolute",
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: `${c.primary}22`,
-    top: 400,
-    right: 30,
-  },
-  bgCircle6: {
-    position: "absolute",
-    width: 130,
-    height: 130,
-    borderRadius: 65,
-    backgroundColor: `${c.accent}32`,
-    bottom: 200,
-    right: 50,
-  },
-  content: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingBottom: 20,
-  },
-  authTransition: {
-    width: "100%",
-  },
-  header: {
-    minHeight: 310,
-    marginTop: 0,
-    marginBottom: 0,
-    paddingHorizontal: 28,
-    paddingTop: 22,
-    paddingBottom: 76,
-    alignItems: "flex-start",
-    backgroundColor: c.primaryDark,
-    borderBottomLeftRadius: 42,
-    borderBottomRightRadius: 42,
-  },
-  signupHeader: {
-    paddingTop: 84,
-  },
-  topBar: {
-    width: "100%",
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 42,
-  },
-  topBarSpacer: {
-    flex: 1,
-  },
-  brandLabelContainer: {
-    alignItems: "flex-start",
-    justifyContent: "center",
-    marginBottom: 22,
-  },
-  brandLabel: {
-    color: "#fff",
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 2,
-    marginTop: 7,
-  },
-  title: {
-    fontSize: 38,
-    lineHeight: 42,
-    fontWeight: "800",
-    color: "#fff",
-    marginBottom: 12,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: "#ffd6df",
-    textAlign: "left",
-    lineHeight: 20,
-  },
-  form: {
-    marginTop: -52,
-    marginHorizontal: 18,
-    padding: 24,
-    paddingTop: 18,
-    backgroundColor: c.light,
-    borderRadius: 28,
-    shadowColor: c.dark,
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.16,
-    shadowRadius: 20,
-    elevation: 8,
-    gap: 16,
-  },
-  sheetHandle: {
-    width: 42,
-    height: 4,
-    borderRadius: 3,
-    backgroundColor: c.border,
-    alignSelf: "center",
-    marginBottom: 4,
-  },
-  inputContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: c.light,
-    paddingHorizontal: 4,
-    borderBottomWidth: 1,
-    borderBottomColor: c.border,
-  },
-  inputIcon: {
-    marginRight: 12,
-  },
-  input: {
-    flex: 1,
-    height: 56,
-    fontSize: 16,
-    color: c.dark,
-    ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : { }),
-  },
-  forgotPassword: {
-    alignSelf: "flex-end",
-    marginTop: -8,
-  },
-  forgotPasswordText: {
-    color: c.primary,
-    fontWeight: "600",
-    fontSize: 14,
-  },
-  submitButton: {
-    borderRadius: radius.full,
-    overflow: "hidden",
-    backgroundColor: c.primaryDark,
-    marginTop: 8,
-    shadowColor: c.primary,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    elevation: 6,
-  },
-  buttonDisabled: {
-    opacity: 0.6,
-  },
-  buttonContent: {
-    height: 56,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  buttonText: {
-    color: c.light,
-    fontSize: 18,
-    fontWeight: "600",
-  },
-  divider: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginVertical: 8,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: "#E4E8F0",
-  },
-  dividerText: {
-    marginHorizontal: 16,
-    color: c.muted,
-    fontWeight: "600",
-    fontSize: 14,
-  },
-  socialButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: c.light,
-    borderRadius: radius.full,
-    height: 56,
-    borderWidth: 1,
-    borderColor: "#E4E8F0",
-    gap: 12,
-    shadowColor: c.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  socialButtonText: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: c.dark,
-  },
-  footer: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    gap: 8,
-    marginTop: 24,
-    paddingTop: 4,
-    paddingBottom: 12,
-  },
-  footerText: {
-    fontSize: 16,
-    color: c.muted,
-  },
-  footerLink: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: c.primary,
-  },
-});

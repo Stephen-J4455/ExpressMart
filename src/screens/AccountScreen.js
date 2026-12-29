@@ -1,3 +1,4 @@
+import { AuthLayout, AuthButton, AuthLink } from "../components/AuthLayout";
 import { useAssistantScroll } from "../hooks/useAssistantActions";
 import {
   Pressable,
@@ -227,47 +228,13 @@ export const AccountScreen = ({ navigation }) => {
 
   if (!isAuthenticated) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
-        <View style={styles.guestContainer}>
-          <View style={styles.guestIconWrap}>
-            <LinearGradient
-              colors={[themeColors.primary + "20", themeColors.accent + "20"]}
-              style={styles.guestIconBg}
-            >
-              <Ionicons name="person" size={48} color={themeColors.primary} />
-            </LinearGradient>
-          </View>
-          <Text style={styles.guestTitle}>Welcome to tagit</Text>
-          <Text style={styles.guestSubtitle}>
-            Sign in to track orders, save favorites,{"\n"}and enjoy personalized
-            shopping.
-          </Text>
-          <Pressable
-            style={styles.signInButton}
-            onPress={() =>
-              navigation.navigate("Auth", {
-                redirectTo: "Account",
-              })
-            }
-          >
-            <View style={styles.signInContent}>
-              <Ionicons name="log-in-outline" size={20} color="#fff" />
-              <Text style={styles.signInText}>Sign In</Text>
-            </View>
-          </Pressable>
-          <Pressable
-            style={styles.createAccountButton}
-            onPress={() =>
-              navigation.navigate("Auth", {
-                mode: "register",
-                redirectTo: "Account",
-              })
-            }
-          >
-            <Text style={styles.createAccountText}>Create Account</Text>
-          </Pressable>
-        </View>
-      </View>
+      <AuthLayout title="Welcome to Tagit"
+        subtitle="Sign in to track orders, manage bookings and save your favorites.">
+        <AuthButton label="Sign in" onPress={() => navigation.navigate("Auth", { redirectTo: "Account" })} />
+        <AuthLink label="Create an account" onPress={() => navigation.navigate("Auth", {
+          mode: "register", redirectTo: "Account",
+        })} />
+      </AuthLayout>
     );
   }
 
@@ -593,71 +560,6 @@ const buildAccountStyles = (c) =>
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: c.light,
-    },
-
-    // Guest State
-    guestContainer: {
-      flex: 1,
-      alignItems: "center",
-      justifyContent: "center",
-      padding: 32,
-    },
-    guestIconWrap: {
-      marginBottom: 24,
-    },
-    guestIconBg: {
-      width: 100,
-      height: 100,
-      borderRadius: 50,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    guestTitle: {
-      fontSize: 24,
-      fontWeight: "800",
-      color: c.dark,
-      letterSpacing: -0.5,
-    },
-    guestSubtitle: {
-      fontSize: 15,
-      color: c.muted,
-      textAlign: "center",
-      marginTop: 10,
-      lineHeight: 22,
-    },
-    signInButton: {
-      marginTop: 32,
-      borderRadius: radius.lg,
-      overflow: "hidden",
-      backgroundColor: c.primary,
-      width: "100%",
-      shadowColor: c.primary,
-      shadowOpacity: 0.3,
-      shadowRadius: 12,
-      shadowOffset: { width: 0, height: 6 },
-      elevation: 6,
-    },
-    signInContent: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      paddingVertical: 16,
-    },
-    signInText: {
-      color: c.light,
-      fontSize: 16,
-      fontWeight: "700",
-    },
-    createAccountButton: {
-      marginTop: 16,
-      paddingVertical: 14,
-      paddingHorizontal: 24,
-    },
-    createAccountText: {
-      color: c.primary,
-      fontSize: 15,
-      fontWeight: "600",
     },
 
     // Hero Profile Header

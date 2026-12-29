@@ -584,7 +584,14 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  // Recovery uses a separate client. Resume normal sign-in events when that screen closes.
+  const finishRecovery = useCallback(() => {
+    skipAuthStateSyncRef.current = false;
+    setIsRecoveryMode(false);
+  }, []);
+
   const value = {
+    finishRecovery,
     user,
     profile,
     session,
