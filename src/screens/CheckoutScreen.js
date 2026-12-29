@@ -1,3 +1,4 @@
+import { useAssistantActions,useAssistantScroll,aiField,aiChoice } from "../hooks/useAssistantActions";
 import { mobileCheckout } from "../services/MobileCheckout";
 import {AddressFields,addressExtras} from "../maps/Location";
 import {useRoutes,Estimate} from "../maps/Location";
@@ -365,6 +366,12 @@ export const CheckoutScreen = ({ navigation }) => {
     }
   };
 
+  const aiScroll = useAssistantScroll();
+  useAssistantActions({
+    "checkout.promo":aiField("Enter promo code",promoCode,setPromoCode,{disabled:!!appliedCoupon}),
+    "checkout.apply":{label:"Apply promo code",disabled:!promoCode||!!appliedCoupon,confirm:true,run:applyPromoCode,check:live=>live?.applied,applied:!!appliedCoupon},
+    "checkout.address":aiChoice("Select saved address by number",String(addresses.findIndex(a=>a.id===selectedAddress?.id)+1),v=>setSelectedAddress(addresses[Number(v)-1]),addresses.map((_,i)=>String(i+1)),{confirm:true}),
+  });
   const removePromoCode = () => {
     setAppliedCoupon(null);
     toast.info("Promo removed", "The discount is no longer part of your total.");
@@ -853,7 +860,7 @@ export const CheckoutScreen = ({ navigation }) => {
         <View style={{ width: 44 }} />
       </View>
 
-      <ScrollView
+      <ScrollView {...aiScroll}
         style={styles.content}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 + insets.bottom }}

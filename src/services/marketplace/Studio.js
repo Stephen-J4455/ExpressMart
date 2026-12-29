@@ -1,3 +1,5 @@
+import { aiField } from "../../hooks/useAssistantActions";
+import { useAssistantActions } from "../../hooks/useAssistantActions";
 import { Picker } from "../../maps/Location";
 import { ScrollView, View, Pressable, Keyboard } from "react-native";
 import { usePreventRemove } from "@react-navigation/native";
@@ -111,6 +113,7 @@ export function ServiceStudio({ navigation: nav, route }) {
       </Btn>
     );
   }
+  useAssistantActions(!edit&&seller?{"studio.new":{label:"New service draft",seller:true,run:()=>setEdit({})}}:{});
   if (edit && seller)
     return (
       <Editor
@@ -383,6 +386,9 @@ function Editor({ feeEnabled, seller, item: x, categories, close }) {
     ask(false);
     set((prev) => ({ ...prev, [key]: v }));
   };
+  useAssistantActions(working?{}:Object.fromEntries(["title","description","requirements","specialty"].map(key=>[
+    "studio."+key,aiField("Draft service "+key,f[key],change(key),{seller:true})
+  ])));
   const field = (key, label, props = {}) => (
     <Field label={label} value={f[key]} set={change(key)} {...props} />
   );

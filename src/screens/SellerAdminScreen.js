@@ -1,3 +1,4 @@
+import { useAssistantActions,aiChoice } from "../hooks/useAssistantActions";
 import { commission, loadRules } from "../../supabase/functions/payment/commission";
 import React, {
   useEffect,
@@ -49,7 +50,6 @@ import { sellerFlashSaleService } from "../services/sellerFlashSaleService";
 import { colors as brandColors, getTheme, radius } from "../theme/colors";
 import { useAppStyles } from "../hooks/useAppStyles";
 import { useResponsive } from "../hooks/useResponsive";
-import { useTapTarget } from "../hooks/useGrounding";
 import { getImageContentType } from "../utils/webUpload";
 
 // Minimum selectable date for flash sales — stable reference so the
@@ -468,60 +468,6 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   const [title, setTitle] = useState("");
   const [price, setPrice] = useState("");
   const [feeRule, setFeeRule] = useState(null);
-
-  // ── TagAI tap targets for internal seller-admin features ───────────────
-  // These let the AI assistant navigate to sub-features that aren't separate
-  // Stack.Screen routes (tabs, modals, toggles) via the tap_element tool.
-  useTapTarget("sellerAdmin.tab.dashboard", () => setActiveTab("catalog"), {
-    screen: "SellerAdmin",
-    label: "Dashboard",
-  });
-  useTapTarget("sellerAdmin.tab.catalog", () => setActiveTab("catalog"), {
-    screen: "SellerAdmin",
-    label: "Catalog",
-  });
-  useTapTarget("sellerAdmin.tab.orders", () => setActiveTab("orders"), {
-    screen: "SellerAdmin",
-    label: "Orders",
-  });
-  useTapTarget("sellerAdmin.tab.statuses", () => setActiveTab("statuses"), {
-    screen: "SellerAdmin",
-    label: "Statuses",
-  });
-  useTapTarget("sellerAdmin.tab.flash", () => setActiveTab("flash"), {
-    screen: "SellerAdmin",
-    label: "Flash sales",
-  });
-  useTapTarget("sellerAdmin.tab.reels", () => setActiveTab("reels"), {
-    screen: "SellerAdmin",
-    label: "Reels",
-  });
-  useTapTarget("sellerAdmin.tab.insights", () => setActiveTab("insights"), {
-    screen: "SellerAdmin",
-    label: "Insights",
-  });
-  useTapTarget("sellerAdmin.addProduct", () => openCreateModal(), {
-    screen: "SellerAdmin",
-    label: "Add product",
-  });
-  useTapTarget("sellerAdmin.coupons", () => setCouponManagerVisible(true), {
-    screen: "SellerAdmin",
-    label: "Coupons",
-  });
-  useTapTarget("sellerAdmin.goLive", () => {
-    // Toggled via the Go Live control in the profile sheet.
-  }, { screen: "SellerAdmin", label: "Go live" });
-  useTapTarget("sellerAdmin.openStorefront", () => {
-    nav.navigate("StorefrontEditor");
-  }, { screen: "SellerAdmin", label: "Open storefront" });
-  useTapTarget("sellerAdmin.createCoupon", () => setCouponFormVisible(true), {
-    screen: "SellerAdmin",
-    label: "Create coupon",
-  });
-  useTapTarget("sellerAdmin.createFlashSale", () => setFlashSaleModalVisible(true), {
-    screen: "SellerAdmin",
-    label: "Create flash sale",
-  });
 
   useEffect(() => {
     let mounted = true;
@@ -1598,6 +1544,28 @@ export const SellerAdminScreen = ({ navigation, route }) => {
     resetProductFormState();
     setModalVisible(true);
   };
+
+  useAssistantActions(modalVisible ? {} : {
+    "seller.tab": aiChoice("Seller section", activeTab, setActiveTab, ["catalog","orders","statuses","flash","reels","insights"], {seller:true}),
+    "seller.newProduct": {label:"Open new product",seller:true,run:openCreateModal,stop:true},
+    "seller.draftProduct": {label:"Prepare product draft as JSON with title, description, price, quantity",seller:true,kind:"field",stop:true,run:value=>{
+      let draft;
+      try { draft=JSON.parse(value); } catch { return false; }
+      if(typeof draft?.title!=="string" || !draft.title.trim() ||
+         (draft.price!=null && !/^\d+(\.\d{1,2})?$/.test(String(draft.price))) ||
+         (draft.quantity!=null && !/^\d+$/.test(String(draft.quantity)))) return false;
+      openCreateModal();
+      setTitle(draft.title.trim());
+      setDescription(typeof draft.description==="string"?draft.description:"");
+      setPrice(String(draft.price??""));
+      setQuantity(String(draft.quantity??""));
+    }},
+    "seller.edit": aiChoice("Open product for editing",null,title=>openEditModal(products.find(p=>p.title===title)),
+      products.map(p=>p.title).filter(t=>t&&products.filter(p=>p.title===t).length===1).slice(0,30),
+      {seller:true,stop:true,check:null}),
+    "seller.coupons": {label:"Open coupons",seller:true,run:()=>setCouponManagerVisible(true),stop:true},
+    "seller.flash": {label:"Open flash sale form",seller:true,run:()=>setFlashSaleModalVisible(true),stop:true},
+  });
 
   const promptForAutoCreatePricing = useCallback(() => {
     return new Promise((resolve) => {

@@ -1,3 +1,4 @@
+import { useAssistantActions,aiField } from "../hooks/useAssistantActions";
 import { ChatBooking } from "../services/marketplace/Bookings";
 import {
   useCallback,
@@ -84,6 +85,7 @@ export const ChatScreen = ({ route, navigation, seller }) => {
   const sellerData = route?.params?.seller || seller;
   const routeProduct = route?.params?.product || null;
   const [newMessage, setNewMessage] = useState("");
+  useAssistantActions({"Chat.draft": aiField("Draft message without sending",newMessage,setNewMessage,{stop:true})});
   const [pendingProduct, setPendingProduct] = useState(routeProduct);
   const [sending, setSending] = useState(false);
   const [conversation, setConversation] = useState(null);

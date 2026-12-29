@@ -472,7 +472,7 @@ const buildAddressesStyles = (c) =>
     paddingVertical: 12,
     fontSize: 15,
     color: c.dark,
-    backgroundColor: "#FAFBFC",
+    backgroundColor: c.background,
     ...(Platform.OS === "web" ? { outlineStyle: "none", outlineWidth: 0 } : { }),
   },
 });

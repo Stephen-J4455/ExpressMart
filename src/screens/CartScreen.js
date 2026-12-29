@@ -1,3 +1,4 @@
+import { useAssistantActions } from "../hooks/useAssistantActions";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -252,6 +253,9 @@ export const CartScreen = ({ navigation }) => {
     }
   };
 
+  useAssistantActions({
+    "cart.checkout": {label:"Open checkout for review",navigation:true,disabled:!items.length||hasOutOfStockItems||!isAuthenticated,run:handleCheckout},
+  });
   // Total savings across all items (base price vs. effective price paid).
   // Declared BEFORE the early return below so the hook count stays constant
   // on every render (otherwise the empty-cart branch renders fewer hooks).

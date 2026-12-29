@@ -1,3 +1,5 @@
+import { aiChoice } from "../../hooks/useAssistantActions";
+import { useAssistantActions,aiField } from "../../hooks/useAssistantActions";
 import { Picker, Directions, Estimate, useRoutes } from "../../maps/Location";
 import { useState, useMemo } from "react";
 import Directory from "./Directory";
@@ -76,6 +78,10 @@ export function Services({ route, navigation: nav }) {
     [sellerId, limit, user?.id],
   );
   const [rows = [], categories = [], recent = []] = state.data || [];
+  useAssistantActions({
+    "services.query":aiField("Service search",query,setQuery),
+    "services.location":aiField("Service area",area,setArea),
+  });
   const matches = useMemo(
     () =>
       rankServices(rows, {
@@ -190,6 +196,13 @@ export function ServiceDetail({ route, navigation: nav }) {
     x?.packages?.find((p) => p.label === pack) || x?.packages?.[0];
   const byQuote = ["starting", "quote"].includes(x?.pricing);
   const feeOnly = x?.pricing === "after_service";
+  useAssistantActions(!x||working||open?{}:{
+    "service.notes":aiField("Draft booking instructions",notes,setNotes),
+    "service.mode":aiChoice("Service mode",mode,setMode,x.area?.modes||[]),
+    "service.package":aiChoice("Package",pack,setPack,x.packages?.map(p=>p.label)||[]),
+    "service.date":aiChoice("Appointment date",date,v=>{setDate(v);setSlot("")},days),
+    "service.book":{label:"Open booking for review",run:()=>{setError("");setOpen(true)},stop:true},
+  });
   const finishDisabled = working || (feeOnly && !!user && !(x.bookingFee > 0));
   const send = (op) =>
     run(async () => {
@@ -219,7 +232,10 @@ export function ServiceDetail({ route, navigation: nav }) {
         photos,
       });
       setOpen(false);
-      nav.replace("Bookings", { bookingId: data.id });
+      nav.replace("Bookings", {
+        bookingId: data.id,
+        checkout: data.checkout === true,
+      });
     });
   return (
     <Page
@@ -527,8 +543,8 @@ export function ServiceDetail({ route, navigation: nav }) {
                     )}
                     {x.pricing === "after_service" && (
                       <T>
-                        After confirmation, pay Tagit a separate booking fee.
-                        This does not reduce the service price. Pay the provider
+                        Pay Tagit’s booking fee now to send your request. This
+                        does not reduce the service price. Pay the provider
                         directly after the job, including any travel charge. If
                         the provider cancels, Tagit processes a refund. Mobile
                         Money refunds may require manual review.
@@ -544,7 +560,9 @@ export function ServiceDetail({ route, navigation: nav }) {
                       </Btn>
                     )}
                     <T muted>
-                      Your provider confirms the time before you pay.{" "}
+                      {feeOnly
+                        ? "Your provider confirms the time after payment."
+                        : "Your provider confirms the time before you pay."}{" "}
                       {x.pricing === "hourly"
                         ? "Each booking covers one hour."
                         : x.pricing === "daily"

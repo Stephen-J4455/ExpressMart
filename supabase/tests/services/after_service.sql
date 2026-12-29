@@ -38,15 +38,24 @@ begin
  perform set_config('test.uid',adm,true);
  delete from express_booking_fees where seller_id is not null;
  perform set_config('test.uid',a,true);
- perform service_action('confirm',req);
+ assert not exists(select from express_service_bookings);
+ begin perform service_action('confirm',req); raise exception 'Unpaid confirmation';
+ exception when raise_exception then assert sqlerrm='Action unavailable'; end;
  perform set_config('test.uid',c,true);
+ assert (select status='awaiting_payment' and conversation_id is null from express_service_bookings);
  pay:=service_action('checkout',req||'{"purpose":"booking"}'::jsonb);
  assert (pay->>'amount')::numeric=15 and (pay->>'fee')::numeric=15 and pay->>'subaccount' is null;
 end $$;
 reset role;
+do $$ begin assert not exists(select from express_chat_messages); end $$;
 set local role service_role;
 select service_settle(reference,'paid') from express_service_payments;
+select service_settle(reference,'paid') from express_service_payments;
 reset role;
+do $$ begin
+ assert (select count(*)=1 from express_chat_messages);
+ assert (select status='requested' and paid=15 and conversation_id is not null from express_service_bookings);
+end $$;
 set local role authenticated;
 select set_config('test.uid','00000000-0000-0000-0000-000000000003',true);
 do $$ begin

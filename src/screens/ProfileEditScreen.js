@@ -1,3 +1,4 @@
+import { useAssistantActions,aiField } from "../hooks/useAssistantActions";
 import {
   Pressable,
   ScrollView,
@@ -25,6 +26,7 @@ export const ProfileEditScreen = ({ navigation }) => {
   const { colors: themeColors } = useTheme();
   const styles = useAppStyles((c) => buildProfileEditStyles(c));
   const [fullName, setFullName] = useState(profile?.full_name || "");
+  useAssistantActions({"ProfileEdit.draft": aiField("Draft display name",fullName,setFullName,{stop:true})});
   const [phone, setPhone] = useState(profile?.phone || "");
   const [loading, setLoading] = useState(false);
   const { isWide, horizontalPadding } = useResponsive();

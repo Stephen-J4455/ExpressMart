@@ -28,7 +28,7 @@ export const action = (op, p) =>
 export const fields =
   "*,seller:express_sellers(id,name,avatar,is_verified,location,plan:express_service_plans(premium_until,verification)),area:express_service_areas(*),packages:express_service_packages(*),hours:express_service_availability(*),reviews:express_service_reviews(rating,comment,created_at)";
 export const bookingFields =
-  "*,quotes:express_service_quotes(*),seller:express_sellers(id,name,avatar),customer:express_profiles!express_service_bookings_customer_id_fkey(full_name),review:express_service_reviews(rating)";
+  "*,service:express_services(media),quotes:express_service_quotes(*),seller:express_sellers(id,name,avatar),customer:express_profiles!express_service_bookings_customer_id_fkey(full_name),review:express_service_reviews(rating)";
 export async function listings({ sellerId, manage = false, limit = 100 } = {}) {
   let q = supabase
     .from("express_services")
@@ -98,11 +98,12 @@ export async function pickMedia({ video = false, privateUser } = {}) {
   });
   return publicUrl;
 }
-export async function openAttachment(path) {
+export async function attachmentUrl(path) {
   const { signedUrl } = await result(
     supabase.storage.from("service-requests").createSignedUrl(path, 300),
   );
-  await Linking.openURL(signedUrl);
+  if (!signedUrl) throw Error("Photo unavailable");
+  return signedUrl;
 }
 export async function payment(body) {
   const { data, error } = await supabase.functions.invoke("service-payment", {

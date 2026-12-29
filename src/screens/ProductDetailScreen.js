@@ -1,3 +1,4 @@
+import { useAssistantActions,useAssistantScroll,aiChoice } from "../hooks/useAssistantActions";
 import {
   Image,
   Pressable,
@@ -1187,6 +1188,14 @@ export const ProductDetailScreen = ({ route, navigation }) => {
     }
   }, [showImagePreview]);
 
+  const aiScroll = useAssistantScroll();
+  useAssistantActions(!product ? {} : {
+    "product.size": aiChoice("Size",selectedSize,setSelectedSize,Array.isArray(product.sizes)?product.sizes:[]),
+    "product.color": aiChoice("Colour",selectedColor,setSelectedColor,normalizeColors(product.colors)),
+    "product.wishlist": {label:isWishlisted?"Remove from wishlist":"Save to wishlist",confirm:true,disabled:!user||wishlistLoading,
+      run:toggleWishlist,check:live=>live&&live.label!==(isWishlisted?"Remove from wishlist":"Save to wishlist"),stop:true},
+  });
+
   if (
     loadingDeepLink ||
     resolvingSkuLink
@@ -1235,7 +1244,7 @@ export const ProductDetailScreen = ({ route, navigation }) => {
     <View style={styles.container}>
       {/* Web fallback: prompt mobile-web visitors to install the app */}
       <InstallAppBanner />
-      <ScrollView
+      <ScrollView {...aiScroll}
         style={styles.scrollView}
         showsVerticalScrollIndicator={false}
         bounces={false}

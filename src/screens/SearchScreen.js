@@ -1,3 +1,4 @@
+import { useAssistantActions,aiField } from "../hooks/useAssistantActions";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -25,6 +26,7 @@ export const SearchScreen = ({ navigation, route }) => {
   const { products } = useShop();
   const { fetchAdsByPlacement } = useAds();
   const [query, setQuery] = useState(route.params?.query || "");
+  useAssistantActions({"Search.draft": aiField("Search text",query,setQuery,{stop:true})});
   const [tag, setTag] = useState(route.params?.tag || "");
   const [recentSearches, setRecentSearches] = useState([]);
   const [suggestions, setSuggestions] = useState([]);

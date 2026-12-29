@@ -1,3 +1,4 @@
+import { useAssistantActions,aiField } from "../hooks/useAssistantActions";
 import { ChatBooking } from "../services/marketplace/Bookings";
 import { useEffect, useState, useRef, useMemo } from "react";
 import {
@@ -107,6 +108,7 @@ export const SellerChatScreen = ({
 
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState("");
+  useAssistantActions({"SellerChat.draft": aiField("Draft seller reply without sending",newMessage,setNewMessage,{stop:true})});
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [customerOnline, setCustomerOnline] = useState(false);

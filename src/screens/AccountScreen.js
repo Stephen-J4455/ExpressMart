@@ -1,3 +1,4 @@
+import { useAssistantScroll } from "../hooks/useAssistantActions";
 import {
   Pressable,
   ScrollView,
@@ -8,7 +9,6 @@ import {
   RefreshControl,
   Image,
   Modal,
-  Alert,
   Platform,
 } from "react-native";
 import { useEffect, useState } from "react";
@@ -33,51 +33,59 @@ import { supabase } from "../lib/supabase";
 import { SellerAdminScreen } from "./SellerAdminScreen";
 import { radius } from "../theme/colors";
 
+import Constants from "expo-constants";
 import { quickActions } from "../data/quickActions";
 
-const menuSections = [
+const sections = [
   {
-    title: "Account Settings",
+    title: "Account",
     items: [
-      { icon: "person-outline", label: "Edit Profile", screen: "ProfileEdit" },
-      {
-        icon: "notifications-outline",
-        label: "Notifications",
-        screen: "Notifications",
-      },
-      {
-        icon: "shield-checkmark-outline",
-        label: "Privacy & Security",
-        screen: "Security",
-      },
-      {
-        icon: "settings-outline",
-        label: "Settings",
-        screen: "Settings",
-      },
+      ["shield-checkmark-outline", "Privacy & security", "Security"],
+      ["settings-outline", "Settings", "Settings"],
     ],
   },
   {
     title: "Support",
     items: [
-      {
-        icon: "help-circle-outline",
-        label: "Help Center",
-        screen: "HelpSupport",
-      },
-      {
-        icon: "document-text-outline",
-        label: "Terms & Policies",
-        screen: "Terms",
-      },
+      ["help-circle-outline", "Help center", "HelpSupport"],
+      ["document-text-outline", "Terms & policies", "Terms"],
     ],
   },
 ];
+const appearance = [
+  ["light", "Light", "sunny-outline"],
+  ["dark", "Dark", "moon-outline"],
+  ["system", "System", "phone-portrait-outline"],
+];
+const actions = quickActions.filter((item) => !item.sellerOnly);
+const primary = actions.filter((item) =>
+  ["Bookings", "Orders"].includes(item.screen),
+);
+const secondary = actions.filter((item) => !primary.includes(item));
+
+function Button({ style, children, ...props }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      {...props}
+      style={({ pressed }) => [style, pressed && { opacity: 0.68 }]}
+    >
+      {children}
+    </Pressable>
+  );
+}
 
 export const AccountScreen = ({ navigation }) => {
   const insets = useSafeAreaInsets();
-  const { user, profile, isAuthenticated, loading, signOut, updateProfile } =
-    useAuth();
+  const {
+    user,
+    profile,
+    isAuthenticated,
+    loading,
+    signOut,
+    refreshProfile,
+    updateProfile,
+  } = useAuth();
   const { fetchAdsByPlacement } = useAds();
   const toast = useToast();
   const {
@@ -85,7 +93,7 @@ export const AccountScreen = ({ navigation }) => {
     setTheme: setThemeMode,
     colors: themeColors,
   } = useTheme();
-  const styles = useAppStyles((c) => buildAccountStyles(c));
+  const styles = useAppStyles(buildAccountStyles);
   const [showLoadingPreview, setShowLoadingPreview] = useState(false);
   const [profileAds, setProfileAds] = useState([]);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -140,8 +148,23 @@ export const AccountScreen = ({ navigation }) => {
       setUploadingAvatar(false);
     }
   };
-  const { isWide, isDesktop, width, contentMaxWidth } = useResponsive();
-  const isLargeDesktop = width >= 1440;
+  const { isWide } = useResponsive();
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    if (refreshing || uploadingAvatar) return;
+    setRefreshing(true);
+    try {
+      const [, ads] = await Promise.all([
+        refreshProfile(),
+        fetchAdsByPlacement("profile"),
+      ]);
+      setProfileAds(ads || []);
+    } catch {
+      toast.error("Couldn’t refresh your account. Please try again.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const [sellerRecord, setSellerRecord] = useState(
     // If auth profile already indicates seller role, show seller UI immediately
@@ -250,6 +273,8 @@ export const AccountScreen = ({ navigation }) => {
 
   // While we determine whether the user is a seller, show a loader
   // (prevents a flash of the normal customer account screen).
+  const aiScroll = useAssistantScroll();
+
   if (sellerRecord === undefined) {
     return (
       <View style={[styles.container, styles.centerContainer]}>
@@ -268,374 +293,261 @@ export const AccountScreen = ({ navigation }) => {
     );
   }
 
+  const name =
+    profile?.full_name?.trim() || user?.email?.split("@")[0] || "Tagit user";
+  const initials = name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0])
+    .join("")
+    .toUpperCase();
+  const shortcut = (item) => {
+    const large = primary.includes(item) && !isWide;
+    return (
+      <Button
+        key={item.screen}
+        style={[styles.shortcut, large && styles.featured]}
+        onPress={() => navigation.navigate(item.screen)}
+      >
+        <View
+          style={[styles.actionIcon, { backgroundColor: item.color + "18" }]}
+        >
+          <Ionicons
+            name={item.icon}
+            color={item.color}
+            size={large ? 24 : 21}
+          />
+        </View>
+        <Text style={[styles.actionLabel, large && styles.largeLabel]}>
+          {item.label}
+        </Text>
+        {large && (
+          <Ionicons
+            name="arrow-forward"
+            size={17}
+            color={themeColors.muted}
+            style={styles.arrow}
+          />
+        )}
+      </Button>
+    );
+  };
   return (
     <View style={styles.container}>
-      {/* Elastic-overscroll backdrop: iOS rubber-banding reveals whatever sits
-          behind the scroll view, which flashed a blank gap above the hero
-          header when flung hard. A hero-colored strip up top blends the
-          bounce into the header; the rest stays the page background. */}
-      <View pointerEvents="none" style={styles.bounceWrap}>
-        <View style={[styles.bounceTop, { backgroundColor: themeColors.primary }]} />
-      </View>
-      <ScrollView
-        // See SellerAdminScreen: prevents Android's stuck stretch-overscroll
-        // leaving a blank gap above the hero after hard flings.
+      <ScrollView {...aiScroll}
         overScrollMode="never"
         contentContainerStyle={[
           styles.scrollContent,
-          isWide && {
-            maxWidth: isLargeDesktop ? 1760 : contentMaxWidth,
-            alignSelf: "center",
-            width: "100%",
-          },
+          { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 48 },
         ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={false} onRefresh={() => {}} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={themeColors.primary}
+            colors={[themeColors.primary]}
+            progressViewOffset={insets.top}
+          />
         }
       >
-        {/* Hero Profile Header */}
-        <View
-          style={[
-            styles.heroHeader,
-            {
-              paddingTop: insets.top + 24,
-              backgroundColor: themeColors.surface,
-            },
-          ]}
+        <View style={styles.top}>
+          <Text accessibilityRole="header" style={styles.title}>
+            My account
+          </Text>
+          <Button
+            style={styles.bell}
+            accessibilityLabel="Notifications"
+            onPress={() => navigation.navigate("Notifications")}
+          >
+            <Ionicons
+              name="notifications-outline"
+              size={23}
+              color={themeColors.dark}
+            />
+          </Button>
+        </View>
+        <LinearGradient
+          colors={[themeColors.gradientStart, themeColors.gradientEnd]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0.8 }}
+          style={styles.hero}
         >
-          <View style={styles.heroTopRow}>
-            <Pressable
-              style={styles.avatarContainer}
-              onPress={handleChangeAvatar}
-              disabled={uploadingAvatar}
-              accessibilityRole="button"
-              accessibilityLabel="Change profile photo"
-            >
-              {profile?.avatar_url ? (
-                <Image
-                  source={{ uri: profile.avatar_url }}
-                  style={styles.avatarImage}
+          <View pointerEvents="none" style={styles.ring} />
+          <View pointerEvents="none" style={[styles.ring, styles.innerRing]} />
+          <Button
+            style={styles.avatar}
+            onPress={handleChangeAvatar}
+            disabled={uploadingAvatar || refreshing}
+            accessibilityState={{ busy: uploadingAvatar }}
+            accessibilityLabel="Change profile photo"
+          >
+            {profile?.avatar_url ? (
+              <Image
+                source={{ uri: profile.avatar_url }}
+                style={styles.photo}
+              />
+            ) : (
+              <Text style={styles.initials}>{initials}</Text>
+            )}
+            <View style={styles.camera}>
+              {uploadingAvatar ? (
+                <ActivityIndicator
+                  size="small"
+                  color={themeColors.primaryDark}
                 />
               ) : (
-                <LinearGradient
-                  colors={["rgba(255,255,255,0.28)", "rgba(255,255,255,0.12)"]}
-                  style={styles.avatarGradient}
-                >
-                  <Text style={styles.avatarText}>
-                    {(profile?.full_name || user?.email)?.[0]?.toUpperCase() ||
-                      "?"}
-                  </Text>
-                </LinearGradient>
+                <Ionicons
+                  name="camera"
+                  size={16}
+                  color={themeColors.primaryDark}
+                />
               )}
-              {/* Camera badge — tap target hint; swaps to a spinner while the
-                  upload is in flight. */}
-              {uploadingAvatar ? (
-                <View
-                  style={[styles.avatarCameraBadge, styles.avatarCameraUploading]}
-                >
-                  <ActivityIndicator size="small" color="#fff" />
-                </View>
-              ) : (
-                <View style={styles.avatarCameraBadge}>
-                  <Ionicons name="camera" size={11} color="#fff" />
-                </View>
-              )}
-            </Pressable>
-            <View style={styles.heroText}>
-              <Text style={styles.profileName}>
-                {profile?.full_name || "tagit User"}
-              </Text>
-              <Text style={styles.profileEmail}>{user?.email}</Text>
-              <View style={styles.profileTag}>
-                <View style={styles.profileTagDot} />
-                <Text style={styles.profileTagText}>Personal account</Text>
-              </View>
             </View>
-            <Pressable
-              style={styles.editButton}
+          </Button>
+          <View style={styles.identity}>
+            <Text numberOfLines={2} style={styles.name}>
+              {name}
+            </Text>
+            {!!user?.email && (
+              <Text style={styles.email} numberOfLines={1}>
+                {user.email}
+              </Text>
+            )}
+            <Button
+              style={styles.edit}
               onPress={() => navigation.navigate("ProfileEdit")}
-              accessibilityRole="button"
-              accessibilityLabel="Edit profile"
-            >
-              <Ionicons name="create-outline" size={18} color={themeColors.dark} />
-            </Pressable>
-          </View>
-
-        </View>
-
-        {/* Register a Store Banner */}
-        <View style={isLargeDesktop && styles.desktopWorkspace}>
-          {isLargeDesktop && (
-            <View style={styles.desktopSidebar}>
-              <Text style={styles.desktopSidebarTitle}>Your account</Text>
-              {menuSections.map((section) => (
-                <View key={section.title} style={styles.desktopSidebarSection}>
-                  <Text style={styles.desktopSidebarHeading}>
-                    {section.title}
-                  </Text>
-                  {section.items.map((item) => (
-                    <Pressable
-                      key={item.label}
-                      style={styles.desktopSidebarItem}
-                      onPress={() =>
-                        item.screen && navigation.navigate(item.screen)
-                      }
-                    >
-                      <Ionicons
-                        name={item.icon}
-                        size={19}
-                        color={themeColors.primary}
-                      />
-                      <Text style={styles.desktopSidebarLabel}>
-                        {item.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ))}
-              <View style={styles.desktopSidebarSection}>
-                <Text style={styles.desktopSidebarHeading}>Appearance</Text>
-                {[
-                  { key: "light", label: "Light", icon: "sunny-outline" },
-                  { key: "dark", label: "Dark", icon: "moon-outline" },
-                  {
-                    key: "system",
-                    label: "System",
-                    icon: "phone-portrait-outline",
-                  },
-                ].map((option) => (
-                  <Pressable
-                    key={option.key}
-                    style={styles.desktopSidebarItem}
-                    onPress={() => setThemeMode(option.key)}
-                  >
-                    <Ionicons
-                      name={option.icon}
-                      size={19}
-                      color={themeColors.primary}
-                    />
-                    <Text style={styles.desktopSidebarLabel}>
-                      {option.label}
-                    </Text>
-                    {themeMode === option.key && (
-                      <Ionicons
-                        name="checkmark-circle"
-                        size={18}
-                        color={themeColors.primary}
-                      />
-                    )}
-                  </Pressable>
-                ))}
-              </View>
-              <Pressable
-                style={styles.desktopSidebarSignOut}
-                onPress={signOut}
-              >
-                <Ionicons name="log-out-outline" size={19} color="#EF4444" />
-                <Text style={styles.desktopSidebarSignOutLabel}>Sign Out</Text>
-              </Pressable>
-            </View>
-          )}
-          <View
-            style={[
-              styles.desktopMainContent,
-              !isLargeDesktop && styles.mobileMainContent,
-            ]}
-          >
-        {profileAds.length > 0 && (
-          <View style={styles.adSection}>
-            <AdRenderer ads={profileAds} />
-          </View>
-        )}
-        {/* Register a Store Banner */}
-        <View style={styles.registerStoreSection}>
-          <LinearGradient
-            colors={[themeColors.primary, themeColors.accent]}
-            style={styles.registerStoreGradient}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-          >
-            <View style={styles.registerStoreTextWrap}>
-              <Text style={styles.registerStoreTitle}>Sell on tagit</Text>
-              <Text style={styles.registerStoreSubtitle}>
-                Open your own store and reach thousands of customers.
-              </Text>
-            </View>
-            <Pressable
-              style={styles.registerStoreButton}
-              onPress={() => navigation.navigate("StoreRegistration")}
             >
               <Ionicons
-                name="storefront"
-                size={18}
-                color={themeColors.primary}
+                name="pencil"
+                size={14}
+                color={themeColors.primaryDark}
               />
-              <Text style={styles.registerStoreButtonText}>
-                Register a Store
-              </Text>
-            </Pressable>
-          </LinearGradient>
-        </View>
+              <Text style={styles.editText}>Edit profile</Text>
+            </Button>
+          </View>
+        </LinearGradient>
 
-        {/* Quick Actions */}
-        <View style={styles.quickActionsSection}>
-          <Text style={styles.sectionTitle}>Quick Actions</Text>
-          <View style={styles.quickActionsCard}>
-            {quickActions
-              .filter((action) => !action.sellerOnly || !!sellerRecord)
-              .map((action) => (
-                <Pressable
-                  key={action.label}
-                  style={styles.quickActionCard}
-                  onPress={() => navigation.navigate(action.screen)}
-                >
-                  <View
-                    style={[
-                      styles.quickActionIcon,
-                      { backgroundColor: action.bg },
-                    ]}
+        <Button
+          accessibilityLabel="Register a store"
+          onPress={() => navigation.navigate("StoreRegistration")}
+        >
+          <LinearGradient
+            colors={[
+              themeColors.primary + "1C",
+              themeColors.primaryDark + "0B",
+            ]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={styles.store}
+          >
+            <View style={styles.storeIcon}>
+              <Ionicons
+                name="storefront"
+                color={themeColors.onPrimary}
+                size={23}
+              />
+            </View>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={styles.storeTitle}>Sell on tagit</Text>
+              <Text style={styles.storeCopy}>
+                Register a store to start selling.
+              </Text>
+            </View>
+            <Ionicons
+              name="arrow-forward"
+              size={21}
+              color={themeColors.primaryDark}
+            />
+          </LinearGradient>
+        </Button>
+        <View style={styles.stack}>
+          <Text style={styles.heading}>My activity</Text>
+          {isWide ? (
+            <View style={styles.row}>{actions.map(shortcut)}</View>
+          ) : (
+            <>
+              <View style={styles.row}>{primary.map(shortcut)}</View>
+              <View style={styles.row}>{secondary.map(shortcut)}</View>
+            </>
+          )}
+        </View>
+        <View style={isWide ? styles.columns : styles.groups}>
+          {sections.map(({ title, items }) => (
+            <View key={title} style={[styles.stack, isWide && styles.column]}>
+              <Text style={styles.heading}>{title}</Text>
+              <View style={styles.panel}>
+                {items.map(([icon, label, screen], i) => (
+                  <Button
+                    key={screen}
+                    style={[styles.menuRow, i > 0 && styles.separator]}
+                    onPress={() => navigation.navigate(screen)}
                   >
                     <Ionicons
-                      name={action.icon}
-                      size={22}
-                      color={action.color}
+                      name={icon}
+                      size={21}
+                      color={themeColors.primaryDark}
                     />
-                  </View>
-                  <Text style={styles.quickActionLabel}>{action.label}</Text>
-                </Pressable>
-              ))}
-          </View>
-        </View>
-
-        {/* Menu Sections */}
-        {!isLargeDesktop && <View style={isDesktop && styles.desktopMenuGrid}>
-          {menuSections.map((section) => (
-            <View
-              key={section.title}
-              style={[
-                styles.menuSection,
-                isDesktop && styles.desktopMenuSection,
-              ]}
-            >
-              <Text style={styles.sectionTitle}>{section.title}</Text>
-              <View style={styles.menuCard}>
-                {section.items.map((item, index) => (
-                  <Pressable
-                    key={item.label}
-                    style={[
-                      styles.menuItem,
-                      index < section.items.length - 1 &&
-                        styles.menuItemBorder,
-                    ]}
-                    onPress={() =>
-                      item.screen && navigation.navigate(item.screen)
-                    }
-                  >
-                    <View style={styles.menuItemLeft}>
-                      <View style={styles.menuIconContainer}>
-                        <Ionicons
-                          name={item.icon}
-                          size={20}
-                          color={themeColors.primary}
-                        />
-                      </View>
-                      <Text style={styles.menuItemLabel}>{item.label}</Text>
-                    </View>
-                    <View style={styles.menuItemRight}>
-                      <Ionicons
-                        name="chevron-forward"
-                        size={18}
-                        color={themeColors.muted}
-                      />
-                    </View>
-                  </Pressable>
+                    <Text style={styles.menuLabel}>{label}</Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={17}
+                      color={themeColors.muted}
+                    />
+                  </Button>
                 ))}
               </View>
             </View>
           ))}
-
-          {/* Appearance / Theme */}
-          <View
-            style={[
-              styles.menuSection,
-              isDesktop && styles.desktopMenuSection,
-            ]}
-          >
-            <Text style={styles.sectionTitle}>Appearance</Text>
-            <View style={styles.menuCard}>
-              {[
-                { key: "light", label: "Light", icon: "sunny-outline" },
-                { key: "dark", label: "Dark", icon: "moon-outline" },
-                {
-                  key: "system",
-                  label: "System",
-                  icon: "phone-portrait-outline",
-                },
-              ].map((opt, index) => {
-                const selected = themeMode === opt.key;
-                return (
-                  <Pressable
-                    key={opt.key}
-                    style={[
-                      styles.menuItem,
-                      index < 2 && styles.menuItemBorder,
-                    ]}
-                    onPress={() => setThemeMode(opt.key)}
-                  >
-                    <View style={styles.menuItemLeft}>
-                      <View style={styles.menuIconContainer}>
-                        <Ionicons
-                          name={opt.icon}
-                          size={20}
-                          color={themeColors.primary}
-                        />
-                      </View>
-                      <Text style={styles.menuItemLabel}>{opt.label}</Text>
-                    </View>
-                    <View style={styles.menuItemRight}>
-                      {selected ? (
-                        <Ionicons
-                          name="checkmark-circle"
-                          size={20}
-                          color={themeColors.primary}
-                        />
-                      ) : (
-                        <Ionicons
-                          name="chevron-forward"
-                          size={18}
-                          color={themeColors.muted}
-                        />
-                      )}
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
         </View>
-        </View>}
-
-        {/* Sign Out Button */}
-        {!isLargeDesktop && (
-          <View
-            style={[
-              styles.signOutSection,
-              isDesktop && styles.desktopSignOutSection,
-            ]}
+        <View style={styles.stack}>
+          <Text style={styles.heading}>Appearance</Text>
+          <View style={styles.modes}>
+            {appearance.map(([key, label, icon]) => {
+              const selected = themeMode === key;
+              return (
+                <Button
+                  key={key}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: selected }}
+                  style={[styles.mode, selected && styles.activeMode]}
+                  onPress={() => setThemeMode(key)}
+                >
+                  <Ionicons
+                    name={icon}
+                    size={18}
+                    color={
+                      selected ? themeColors.primaryDark : themeColors.muted
+                    }
+                  />
+                  <Text
+                    style={[styles.modeText, selected && styles.activeText]}
+                  >
+                    {label}
+                  </Text>
+                </Button>
+              );
+            })}
+          </View>
+        </View>
+        {profileAds.length > 0 && <AdRenderer ads={profileAds} />}
+        <View style={styles.footer}>
+          <Button style={styles.signOut} onPress={signOut}>
+            <Ionicons
+              name="log-out-outline"
+              size={20}
+              color={themeColors.badgeDanger}
+            />
+            <Text style={styles.signOutText}>Sign out</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Preview loading animation"
+            onPress={() => setShowLoadingPreview(true)}
           >
-            <Pressable style={styles.signOutButton} onPress={signOut}>
-              <Ionicons name="log-out-outline" size={20} color="#EF4444" />
-              <Text style={styles.signOutText}>Sign Out</Text>
-            </Pressable>
-          </View>
-        )}
-
-        {/* App Version - Clickable */}
-        <Pressable onPress={() => setShowLoadingPreview(true)}>
-          <Text style={styles.versionText}>tagit v1.0.1</Text>
-        </Pressable>
-        <View style={{ height: 30 }} />
-          </View>
+            <Text style={styles.version}>
+              tagit v{Constants.expoConfig?.version || "1.0.1"}
+            </Text>
+          </Button>
         </View>
       </ScrollView>
 
@@ -670,90 +582,12 @@ const buildAccountStyles = (c) =>
       paddingBottom: 60,
     },
     scrollContent: {
-      flexGrow: 1,
-      // Opaque so the bounce backdrop behind the scroll view only shows
-      // during overscroll, never between sections while scrolling normally.
-      backgroundColor: c.background,
+      width: "100%",
+      maxWidth: 960,
+      alignSelf: "center",
+      paddingHorizontal: 16,
+      gap: 20,
     },
-    desktopWorkspace: {
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 28,
-      paddingHorizontal: 28,
-      paddingTop: 24,
-    },
-    desktopSidebar: {
-      width: 280,
-      flexShrink: 0,
-      padding: 22,
-      backgroundColor: c.surface,
-      borderWidth: 1,
-      borderColor: c.border,
-      borderRadius: radius.lg,
-    },
-    desktopSidebarTitle: {
-      color: c.dark,
-      fontSize: 20,
-      fontWeight: "800",
-      marginBottom: 8,
-    },
-    desktopSidebarSection: {
-      marginTop: 20,
-    },
-    desktopSidebarHeading: {
-      color: c.muted,
-      fontSize: 12,
-      fontWeight: "700",
-      letterSpacing: 0.5,
-      textTransform: "uppercase",
-      marginBottom: 8,
-    },
-    desktopSidebarItem: {
-      minHeight: 42,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 12,
-      paddingHorizontal: 10,
-      borderRadius: radius.sm,
-    },
-    desktopSidebarLabel: {
-      flex: 1,
-      color: c.dark,
-      fontSize: 14,
-      fontWeight: "600",
-    },
-    desktopSidebarSignOut: {
-      minHeight: 44,
-      marginTop: 24,
-      paddingHorizontal: 10,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 12,
-      borderTopWidth: 1,
-      borderTopColor: c.border,
-    },
-    desktopSidebarSignOutLabel: {
-      color: "#EF4444",
-      fontSize: 14,
-      fontWeight: "700",
-    },
-    desktopMainContent: {
-      flex: 1,
-      minWidth: 0,
-      paddingBottom: 20,
-    },
-    mobileMainContent: {
-      flex: 1,
-    },
-    // ── Elastic-overscroll backdrop (see return) ────────────────────────────
-    bounceWrap: {
-      position: "absolute",
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-    },
-    bounceTop: { height: 600 },
     centerContainer: {
       flex: 1,
       alignItems: "center",
@@ -827,357 +661,202 @@ const buildAccountStyles = (c) =>
     },
 
     // Hero Profile Header
-    heroHeader: {
-      paddingHorizontal: 20,
-      paddingBottom: 22,
-      borderBottomWidth: 1,
-      borderBottomColor: c.border,
-    },
-    adSection: {
-      paddingTop: 8,
-      paddingBottom: 6,
-    },
-    heroTopRow: {
+    top: {
       flexDirection: "row",
       alignItems: "center",
-      marginBottom: 22,
+      justifyContent: "space-between",
+      marginBottom: -8,
     },
-    avatarContainer: {
-      position: "relative",
-      marginRight: 14,
-    },
-    avatarGradient: {
-      width: 64,
-      height: 64,
-      borderRadius: 22,
-      alignItems: "center",
-      justifyContent: "center",
-      borderWidth: 2,
-      borderColor: c.border,
-      backgroundColor: c.primary,
-    },
-    avatarText: {
-      fontSize: 26,
+    title: {
+      fontSize: 27,
       fontWeight: "800",
-      color: c.onPrimary,
+      color: c.dark,
+      letterSpacing: -0.8,
     },
-    avatarImage: {
-      width: 64,
-      height: 64,
+    bell: {
+      height: 44,
+      width: 44,
       borderRadius: 22,
-      borderWidth: 2,
-      borderColor: c.border,
-    },
-    avatarCameraBadge: {
-      position: "absolute",
-      bottom: -3,
-      right: -3,
-      width: 24,
-      height: 24,
-      borderRadius: 12,
-      backgroundColor: c.dark,
+      backgroundColor: c.borderAlpha,
       alignItems: "center",
       justifyContent: "center",
-      borderWidth: 2,
-      borderColor: c.surface,
     },
-    avatarCameraUploading: {
-      backgroundColor: "rgba(0,0,0,0.55)",
+    hero: {
+      borderRadius: 24,
+      overflow: "hidden",
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 16,
+      padding: 20,
     },
-    onlineDot: {
+    ring: {
       position: "absolute",
-      bottom: 2,
-      right: 2,
-      width: 15,
-      height: 15,
-      borderRadius: 7.5,
-      backgroundColor: "#22C55E",
-      borderWidth: 2.5,
+      height: 270,
+      width: 270,
+      borderRadius: 135,
+      borderWidth: 32,
+      borderColor: "#FFFFFF12",
+      right: -103,
+      top: -78,
+    },
+    innerRing: {
+      height: 172,
+      width: 172,
+      borderWidth: 18,
+      right: -54,
+      top: -29,
+    },
+    avatar: {
+      height: 80,
+      width: 80,
+      borderRadius: 40,
+      borderWidth: 2,
+      borderColor: "#FFFFFFAA",
+      backgroundColor: "#FFFFFF28",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    photo: { width: 76, height: 76, borderRadius: 38 },
+    initials: { fontWeight: "800", fontSize: 28, color: c.onPrimary },
+    camera: {
+      position: "absolute",
+      right: -2,
+      bottom: -2,
+      width: 29,
+      height: 29,
+      borderRadius: 16,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: c.onPrimary,
+      borderWidth: 2,
       borderColor: c.primary,
     },
-    heroText: {
-      flex: 1,
-      justifyContent: "center",
-    },
-    profileName: {
-      fontSize: 19,
+    identity: { flex: 1, gap: 3 },
+    name: {
+      fontSize: 22,
       fontWeight: "800",
-      color: c.dark,
-      letterSpacing: -0.3,
+      color: c.onPrimary,
+      letterSpacing: -0.5,
     },
-    profileEmail: {
-      fontSize: 13,
-      color: c.muted,
-      marginTop: 3,
-    },
-    profileTag: {
+    email: { color: c.onPrimary, fontSize: 13 },
+    edit: {
+      alignSelf: "flex-start",
+      borderRadius: 22,
+      backgroundColor: c.onPrimary,
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
-      marginTop: 6,
-    },
-    profileTagDot: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-      backgroundColor: c.success,
-    },
-    profileTagText: {
-      color: c.muted,
-      fontSize: 11,
-      fontWeight: "700",
-    },
-    editButton: {
-      width: 42,
-      height: 42,
-      borderRadius: radius.xl,
-      backgroundColor: c.surface,
-      borderWidth: 1,
-      borderColor: c.border,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    // Membership Card
-    memberCard: {
-      borderRadius: 20,
-      padding: 18,
-      backgroundColor: c.surface,
-      borderWidth: 1,
-      borderColor: "#E0E7FF",
-    },
-    memberCardTop: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      marginBottom: 16,
-    },
-    memberBadge: {
-      flexDirection: "row",
-      alignItems: "center",
-      backgroundColor: "#FEF3C7",
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: 20,
       gap: 6,
+      paddingHorizontal: 13,
+      minHeight: 36,
+      marginTop: 8,
     },
-    memberText: {
-      color: "#B45309",
-      fontSize: 13,
-      fontWeight: "700",
-    },
-    pointsBadge: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-    },
-    memberPoints: {
-      color: c.dark,
-      fontSize: 14,
-      fontWeight: "600",
-    },
-    memberCardBottom: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-around",
-      backgroundColor: c.light,
-      borderRadius: 14,
-      paddingVertical: 14,
-    },
-    memberStat: {
-      alignItems: "center",
-      flex: 1,
-    },
-    memberStatValue: {
-      fontSize: 18,
-      fontWeight: "700",
-      color: c.dark,
-    },
-    memberStatLabel: {
-      fontSize: 11,
-      color: c.muted,
-      marginTop: 4,
-      fontWeight: "500",
-    },
-    memberStatDivider: {
-      width: 1,
-      height: 30,
-      backgroundColor: c.border,
-    },
-
-    // Register a Store Banner
-    registerStoreSection: {
-      paddingHorizontal: 20,
-      paddingTop: 24,
-    },
-    registerStoreGradient: {
-      borderRadius: 20,
-      padding: 20,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-    },
-    registerStoreTextWrap: {
-      flex: 1,
-      paddingRight: 12,
-    },
-    registerStoreTitle: {
-      color: c.light,
+    editText: { color: "#A91748", fontWeight: "700", fontSize: 13 },
+    stack: { gap: 10 },
+    groups: { gap: 20 },
+    columns: { flexDirection: "row", gap: 16 },
+    column: { flex: 1 },
+    heading: {
       fontSize: 17,
-      fontWeight: "800",
-    },
-    registerStoreSubtitle: {
-      color: "rgba(255,255,255,0.9)",
-      fontSize: 12,
-      marginTop: 4,
-      lineHeight: 18,
-    },
-    registerStoreButton: {
-      flexDirection: "row",
-      alignItems: "center",
-      backgroundColor: c.light,
-      borderRadius: radius.xl,
-      paddingVertical: 11,
-      paddingHorizontal: 16,
-      gap: 6,
-    },
-    registerStoreButtonText: {
-      color: c.primary,
-      fontWeight: "800",
-      fontSize: 13,
-    },
-
-    // Quick Actions
-    quickActionsSection: {
-      paddingHorizontal: 20,
-      paddingTop: 24,
-    },
-    sectionTitle: {
-      fontSize: 16,
       fontWeight: "700",
+      letterSpacing: -0.35,
       color: c.dark,
-      marginBottom: 14,
-      letterSpacing: -0.3,
     },
-    quickActionsCard: {
-      flexDirection: "row",
-      justifyContent: "space-between",
+    row: { flexDirection: "row", gap: 10 },
+    shortcut: {
+      flex: 1,
       backgroundColor: c.surface,
-      borderRadius: radius.md,
-      paddingVertical: 14,
-      paddingHorizontal: 12,
+      borderRadius: 18,
       borderWidth: 1,
       borderColor: c.border,
-    },
-    quickActionCard: {
-      width: "23%",
-      alignItems: "center",
-    },
-    quickActionIcon: {
-      width: 46,
-      height: 46,
-      borderRadius: radius.md,
       alignItems: "center",
       justifyContent: "center",
-      marginBottom: 8,
+      paddingVertical: 12,
+      gap: 7,
     },
-    quickActionLabel: {
-      fontSize: 11,
+    featured: {
+      alignItems: "flex-start",
+      paddingHorizontal: 15,
+      backgroundColor: c.borderAlpha,
+      borderWidth: 0,
+    },
+    arrow: { position: "absolute", right: 14, top: 21 },
+    actionIcon: {
+      width: 39,
+      height: 39,
+      borderRadius: 14,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    actionLabel: {
+      fontSize: 12,
       fontWeight: "600",
       color: c.dark,
+      textAlign: "center",
     },
-
-    // Menu Sections
-    menuSection: {
-      paddingHorizontal: 20,
-      paddingTop: 24,
+    largeLabel: { fontSize: 16, fontWeight: "700" },
+    panel: {
+      backgroundColor: c.surface,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: c.border,
+      paddingHorizontal: 15,
     },
-    desktopMenuGrid: {
+    menuRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 13,
+      minHeight: 56,
+      paddingVertical: 10,
+    },
+    separator: { borderTopColor: c.border, borderTopWidth: 1 },
+    menuLabel: { color: c.dark, fontSize: 15, fontWeight: "500", flex: 1 },
+    modes: {
+      flexDirection: "row",
+      padding: 4,
+      borderRadius: 17,
+      backgroundColor: c.borderAlpha,
+    },
+    mode: {
+      flex: 1,
       flexDirection: "row",
       flexWrap: "wrap",
-      gap: 24,
-      paddingHorizontal: 20,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 5,
+      paddingVertical: 8,
+      minHeight: 44,
+      borderRadius: 14,
     },
-    desktopMenuSection: {
-      width: "30%",
-      paddingHorizontal: 0,
-      paddingTop: 24,
-    },
-    menuCard: {
-      backgroundColor: c.surface,
-      borderRadius: radius.md,
-      overflow: "hidden",
-      borderWidth: 1,
-      borderColor: c.border,
-    },
-    menuItem: {
+    modeText: { fontSize: 13, fontWeight: "600", color: c.muted },
+    activeMode: { backgroundColor: c.surface },
+    activeText: { color: c.dark, fontWeight: "700" },
+    store: {
+      borderRadius: 18,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
-      paddingVertical: 14,
-      paddingHorizontal: 16,
+      gap: 13,
+      padding: 16,
     },
-    menuItemBorder: {
-      borderBottomWidth: 1,
-      borderBottomColor: c.border,
-    },
-    menuItemLeft: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 14,
-    },
-    menuIconContainer: {
-      width: 38,
-      height: 38,
-      borderRadius: radius.sm,
-      backgroundColor: c.background,
+    storeIcon: {
+      height: 44,
+      width: 44,
+      borderRadius: 15,
+      backgroundColor: c.primaryDark,
       alignItems: "center",
       justifyContent: "center",
     },
-    menuItemLabel: {
-      fontSize: 15,
-      fontWeight: "600",
-      color: c.dark,
-    },
-    menuItemRight: {
-      flexDirection: "row",
-      alignItems: "center",
-    },
-
-    // Sign Out
-    signOutSection: {
-      paddingHorizontal: 20,
-      paddingTop: 32,
-    },
-    desktopSignOutSection: {
-      maxWidth: 500,
-      width: "100%",
-      alignSelf: "center",
-    },
-    signOutButton: {
+    storeTitle: { fontSize: 16, fontWeight: "700", color: c.dark },
+    storeCopy: { fontSize: 13, color: c.muted },
+    footer: { alignItems: "center" },
+    signOut: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      backgroundColor: c.light,
-      borderRadius: radius.xl,
-      paddingVertical: 16,
-      gap: 8,
-      borderWidth: 1.5,
-      borderColor: "#FEE2E2",
+      minHeight: 44,
+      gap: 7,
     },
-    signOutText: {
-      color: "#EF4444",
-      fontWeight: "700",
-      fontSize: 15,
-    },
-
-    // Version
-    versionText: {
-      textAlign: "center",
-      color: c.muted,
-      fontSize: 12,
-      marginTop: 24,
-    },
-
+    signOutText: { fontSize: 15, fontWeight: "600", color: c.badgeDanger },
+    version: { fontSize: 12, color: c.muted, padding: 14 },
     // Modal styles
     modalContainer: {
       flex: 1,

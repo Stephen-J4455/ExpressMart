@@ -1,3 +1,5 @@
+import { useAssistantActions, aiChoice } from "../hooks/useAssistantActions";
+import { useAssistantScroll } from "../hooks/useAssistantActions";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -101,7 +103,10 @@ export const OrdersScreen = ({ navigation, route }) => {
   const { orders, loading, fetchOrders } = useOrder();
   const { cardColumns, horizontalPadding, getItemWidth } = useResponsive();
   const cardItemWidth = getItemWidth(cardColumns);
+  const aiScroll = useAssistantScroll();
+
   const [filter, setFilter] = useState("all");
+  useAssistantActions({"orders.filter":aiChoice("Order status",filter,setFilter,["all","active","completed"])});
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -213,7 +218,7 @@ export const OrdersScreen = ({ navigation, route }) => {
         ))}
       </View>
 
-      <FlatList
+      <FlatList {...aiScroll}
         data={filteredOrders}
         keyExtractor={(item) => item.id}
         renderItem={renderOrder}

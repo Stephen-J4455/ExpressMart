@@ -1,3 +1,4 @@
+import { useAssistantActions,aiChoice } from "../hooks/useAssistantActions";
 import {StoreDirections} from "../maps/Location";
 import React, {
   useCallback,
@@ -490,6 +491,12 @@ export const StoreScreen = ({ route, navigation }) => {
     tabScrollRef.current?.scrollTo({ x: index * screenWidth, animated: true });
   };
 
+  useAssistantActions({
+    "store.section": aiChoice("Store section",activeTab,handleTabPress,TABS),
+    "store.chat": {label:"Open seller chat",navigation:true,disabled:!user||!sellerDetail?.id,run:()=>navigation.navigate("Chat",{seller:sellerDetail})},
+    "store.follow": {label:isFollowing(sellerId)?"Unfollow store":"Follow store",disabled:!user||!sellerId||followLoading,
+      confirm:true,run:handleFollowToggle,check:live=>live&&live.label!==(isFollowing(sellerId)?"Unfollow store":"Follow store"),stop:true},
+  });
   const handleScroll = (event) => {
     const offsetX = event.nativeEvent.contentOffset.x;
     const index = Math.round(offsetX / screenWidth);

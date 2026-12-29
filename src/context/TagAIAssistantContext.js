@@ -22,7 +22,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { executeToolCall, planTurn } from "../services/tagAIAssistantService";
+import {useShop} from "./ShopContext";
+import {useAuth} from "./AuthContext";
+import {useCart} from "./CartContext";
+import {policy,runTurn} from "../services/tagai/agent";
+import {device} from "../services/tagai/device";
+import {navigationRef} from "../utils/navigationRef";
+import {supabase} from "../lib/supabase";
+import { planTurn } from "../services/tagAIAssistantService";
 import {
   takeScreenSnapshot,
   findItemsOnScreen,
@@ -49,6 +56,18 @@ const makeId = () =>
   `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 export const TagAIAssistantProvider = ({ children }) => {
+  const {user}=useAuth();
+  return <Session key={user?.id||"guest"}>{children}</Session>;
+};
+function Session({children}){
+  const {user,profile}=useAuth();
+  const {settings}=useShop();
+  const cart=useCart();
+  const latestCart=useRef(cart);
+  latestCart.current=cart;
+  const config=useMemo(()=>policy(settings.ai_controls,profile?.role),[settings.ai_controls,profile?.role]);
+  const storageKey=CHAT_STORAGE_KEY+"."+(user?.id||"guest");
+  const [approval,ask]=useState(null);
   const [messages, setMessages] = useState([]);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingTrail, setThinkingTrail] = useState([]);
@@ -89,7 +108,7 @@ export const TagAIAssistantProvider = ({ children }) => {
     let cancelled = false;
     (async () => {
       try {
-        const raw = await AsyncStorage.getItem(CHAT_STORAGE_KEY);
+        const raw = await AsyncStorage.getItem(storageKey);
         if (!cancelled && raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) setMessages(parsed);
@@ -111,8 +130,8 @@ export const TagAIAssistantProvider = ({ children }) => {
     (async () => {
       try {
         await AsyncStorage.setItem(
-          CHAT_STORAGE_KEY,
-          JSON.stringify(messages.slice(-MAX_PERSISTED_MESSAGES)),
+          storageKey,
+          JSON.stringify(messages.slice(-MAX_PERSISTED_MESSAGES).map(({image,orders,bookings,...rest})=>rest)),
         );
       } catch (e) {
         console.warn("[TagAI] failed to persist chat:", e);
@@ -326,6 +345,12 @@ export const TagAIAssistantProvider = ({ children }) => {
   // cause re-renders during the loop.
   const thinkingBuffer = useRef([]);
   const abortControllerRef = useRef(null);
+  useEffect(()=>{
+    const sync=()=>setActiveRoute(navigationRef.getCurrentRoute()?.name);
+    const unsubscribe=navigationRef.addListener("state",sync);
+    if(navigationRef.isReady())sync();
+    return ()=>{unsubscribe();abortControllerRef.current?.abort()};
+  },[setActiveRoute]);
   const pushThinking = useCallback((text) => {
     if (!text) return;
     const entry = { ts: Date.now(), text: String(text) };
@@ -355,7 +380,7 @@ export const TagAIAssistantProvider = ({ children }) => {
   const sendMessage = useCallback(
     async (text, nav = {}) => {
       const trimmed = (text || "").trim();
-      if ((!trimmed && !nav.image) || isThinking) return;
+      if ((!trimmed && !nav.image) || isThinking || abortControllerRef.current) return;
 
       // Cancel any in-flight request first.
       cancelEdgeFunction("ai-assistant");
@@ -376,103 +401,42 @@ export const TagAIAssistantProvider = ({ children }) => {
       setThinkingTrail([]);
 
       try {
-        // Small delay so the thinking indicator is perceivable even when the
-        // planner resolves instantly (local rules).
-        await new Promise((r) => setTimeout(r, 420));
-        pushThinking(
-          nav.image ? "Checking image…" : "Understanding your request…",
-        );
-
-        const {
-          reply,
-          toolCalls,
-          products: remoteProducts = [],
-        } = await planTurn(
-          trimmed,
-          messages,
-          nav.image || null,
-          nav.userProfile || null,
-          { signal: abortController.signal },
-        );
-
-        // Execute tool calls sequentially (order matters: navigate before
-        // point_to_element, search before add_to_cart, etc.)
-        const toolResults = [];
-        // Server-side catalog searches (OpenRouter agent) already produced
-        // their results in the response — seed the card list with them.
-        const products = [...remoteProducts];
-        for (const call of toolCalls || []) {
-          if (call?.name) pushThinking(`Running ${call.name}…`);
-          const result = await executeToolCall(call, {
-            navigateTo: nav.navigateTo || (() => {}),
-            pointTo,
-            addProductToCart: nav.addProductToCart,
-            resolveProduct: nav.resolveProduct,
-            snapshotScreen,
-            findOnScreen,
-            getAppState,
-            getNavigationHistory,
-            // Tap + screen-map support.
-            invokeTapTarget,
-            listTapTargets,
-            goBack: navigationGoBack,
-          });
-          toolResults.push(result);
-          if (Array.isArray(result.products) && result.products.length) {
-            // De-dupe by id so a single message never carries the same product
-            // twice (avoids React duplicate-key warnings downstream).
-            const seen = new Set(products.map((p) => p?.id).filter(Boolean));
-            for (const rp of result.products) {
-              if (rp?.id != null && seen.has(rp.id)) continue;
-              if (rp?.id != null) seen.add(rp.id);
-              products.push(rp);
-            }
-          } else if (result.product && result.product.id) {
-            // Single-product tool (e.g. get_product_details) — also surface
-            // it as a card so the chat stays consistent.
-            const seen = new Set(products.map((p) => p?.id).filter(Boolean));
-            if (!seen.has(result.product.id)) {
-              const cardShape = {
-                id: result.product.id,
-                title: result.product.title,
-                price: Number(result.product.price || 0),
-                discount: Number(result.product.discount || 0),
-                thumbnail: result.product.thumbnail || null,
-                thumbnails: result.product.thumbnails || null,
-                category: result.product.category || null,
-                rating: Number(result.product.rating || 0),
-                total_ratings: result.product.total_ratings ?? 0,
-                sold_count: result.product.sold_count ?? 0,
-                seller_id: result.product.seller_id || null,
-              };
-              products.push(cardShape);
-            }
-          }
-        }
-
-        // If a search ran but produced nothing, adjust the reply so the empty
-        // state reads naturally.
-        let finalReply = reply;
-        const searchRan = toolResults.some(
-          (r) =>
-            (r.name === "search_products" || r.name === "filter_catalog") &&
-            r.status === "done",
-        );
-        if (searchRan && products.length === 0) {
-          finalReply =
-            "I searched the catalog but couldn't find anything matching that. Try a different word or a broader budget?";
-        }
-
-        appendMessage({
-          id: makeId(),
-          role: "assistant",
-          text: finalReply,
-          tools: toolResults,
-          products,
-          thinking: drainThinking(),
-          ts: Date.now(),
+        const signal=abortController.signal;
+        const confirm=(description)=>new Promise(resolve=>{
+          if(signal.aborted)return resolve(false);
+          const finish=accepted=>{
+            clearTimeout(timer);
+            signal.removeEventListener("abort",cancel);
+            ask(null);
+            resolve(accepted);
+          };
+          const cancel=()=>finish(false);
+          const timer=setTimeout(cancel,90000);
+          signal.addEventListener("abort",cancel);
+          ask({description,finish});
         });
+        const adapter=device({
+          user,config,signal,confirm,cart:()=>latestCart.current,
+          active:()=>abortControllerRef.current===abortController,
+          ctx:{pointTo,clearGrounding,snapshotScreen,findOnScreen,getAppState,getNavigationHistory,
+            getGroundingRef,getScrollSurface,goBack:navigationGoBack},
+        });
+        const started=Date.now();
+        const response=await runTurn({
+          ...adapter,config,signal,text:trimmed,image:nav.image,history:messages,progress:pushThinking,
+          plan:agent=>planTurn(trimmed,messages,nav.image,config.personal?nav.userProfile:null,
+            {signal,agent:{...agent,filters:messages.slice().reverse().find(m=>m.filters)?.filters}}),
+        });
+        if(signal.aborted)return;
+        const {reply,...payload}=response;
+        appendMessage({...payload,id:makeId(),role:"assistant",text:reply,thinking:drainThinking(),ts:Date.now()});
+        if(user && response.tools.length){
+          supabase.rpc("record_ai_turn",{elapsed:Date.now()-started,
+            outcomes:response.tools.slice(0,20).map(({name,status})=>({name,ok:status==="done"}))})
+            .then(({error})=>{if(error&&error.code!=="PGRST202")console.warn("AI metrics unavailable",error.code)},()=>{});
+        }
       } catch (e) {
+        if(abortController.signal.aborted)return;
         console.warn("[TagAI] turn failed:", e);
         pushThinking(
           "Hit a snag while planning — falling back to a safe reply.",
@@ -487,6 +451,7 @@ export const TagAIAssistantProvider = ({ children }) => {
           ts: Date.now(),
         });
       } finally {
+        setThinkingTrail([]);
         setIsThinking(false);
         abortControllerRef.current = null;
       }
@@ -503,11 +468,11 @@ export const TagAIAssistantProvider = ({ children }) => {
       getNavigationHistory,
       cancelEdgeFunction,
       planTurn,
-      executeToolCall,
+      messages, config, user, clearGrounding, getGroundingRef, getScrollSurface,
     ],
   );
 
-  const clearChat = useCallback(() => setMessages([]), []);
+  const clearChat = useCallback(() => {abortControllerRef.current?.abort();setMessages([])}, []);
 
   // Cancel in-flight AI request — defined before useMemo so it can be
   // referenced in the dependency array.
@@ -518,6 +483,7 @@ export const TagAIAssistantProvider = ({ children }) => {
 
   const value = useMemo(
     () => ({
+      approval,
       messages,
       isThinking,
       thinkingTrail,
@@ -553,6 +519,7 @@ export const TagAIAssistantProvider = ({ children }) => {
       cancelRequest,
     }),
     [
+      approval,
       messages,
       isThinking,
       thinkingTrail,

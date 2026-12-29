@@ -1,3 +1,5 @@
+/// <reference lib="deno.ns" />
+import {instruction,assistantTools,rankProducts,readPolicy} from "./assistant.ts";
 // ── ai-assistant edge function ───────────────────────────────────────────────
 // OpenRouter-backed agent loop for the in-app AI assistant.
 //
@@ -1033,19 +1035,19 @@ const runCatalogTool = async (writeClient, args) => {
   const includeDetails = Boolean(args?.include_details);
   // When details are requested, fetch the full product row + richer seller.
   const productSelect = includeDetails
-    ? `id,title,price,discount,thumbnail,thumbnails,category,rating,total_ratings,sold_count,description,specifications,sizes,colors,tags,weight,weight_unit,shipping_fee,compare_at_price,sku,vendor,seller_id(id,name,avatar,rating,total_ratings,badges,store_description,is_verified,location,slug)`
-    : `id,title,price,discount,thumbnail,thumbnails,category,tags,rating,total_ratings,sold_count,seller_id(id,name,avatar,rating,total_ratings,badges,is_verified,slug)`;
+    ? `id,title,price,discount,thumbnail,thumbnails,category,rating,total_ratings,sold_count,quantity,track_inventory,allow_backorder,description,specifications,sizes,colors,tags,weight,weight_unit,shipping_fee,compare_at_price,sku,vendor,seller_id!inner(is_active,id,name,avatar,rating,total_ratings,badges,store_description,is_verified,location,slug)`
+    : `id,title,price,discount,thumbnail,thumbnails,category,tags,rating,total_ratings,sold_count,quantity,track_inventory,allow_backorder,sizes,colors,seller_id!inner(is_active,id,name,avatar,rating,total_ratings,badges,is_verified,slug)`;
 
   const { phrase, tokens } = tokenizeCatalogQuery(args?.query);
   const hasTextQuery = phrase.length > 0;
 
   // Fetch a wider window when we're going to re-rank. Capped at 50 rows to
   // keep the call bounded; the local ranker slices back down to `limit`.
-  const fetchLimit = hasTextQuery ? Math.min(limit * 3, 50) : limit;
+  const fetchLimit = 50;
 
   let query = writeClient
     .from("express_products")
-    .select(productSelect)
+    .select(productSelect).eq("seller_id.is_active",true)
     .eq("status", "active")
     .limit(fetchLimit);
 
@@ -1072,8 +1074,6 @@ const runCatalogTool = async (writeClient, args) => {
   }
   if (args?.category)
     query = query.ilike("category", `%${String(args.category).trim()}%`);
-  if (Number.isFinite(Number(args?.maxPrice)))
-    query = query.lte("price", Number(args.maxPrice));
   if (Number.isFinite(Number(args?.minPrice)))
     query = query.gte("price", Number(args.minPrice));
   if (Number.isFinite(Number(args?.minRating)))
@@ -1099,24 +1099,7 @@ const runCatalogTool = async (writeClient, args) => {
   const { data, error } = await query;
   if (error) throw new Error(error.message);
 
-  let rows = data || [];
-  if (hasTextQuery) {
-    // Re-rank: tag overlap first, then phrase title hits, then per-token
-    // title hits, then per-token category hits. The DB sort is the
-    // tie-breaker (stable sort preserves it).
-    const scored = rows
-      .map((p: any, idx: number) => ({
-        p,
-        idx,
-        score: scoreProductForCatalogQuery(p, phrase, tokens),
-      }))
-      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
-      .map((x) => x.p);
-    rows = scored.slice(0, limit);
-  } else {
-    rows = rows.slice(0, limit);
-  }
-
+  const rows=rankProducts(data||[],args,p=>hasTextQuery?scoreProductForCatalogQuery(p,phrase,tokens):0).slice(0,limit);
   const products = rows.map((p) => ({
     id: p.id,
     title: p.title,
@@ -1128,6 +1111,7 @@ const runCatalogTool = async (writeClient, args) => {
     rating: Number(p.rating || 0),
     total_ratings: p.total_ratings ?? 0,
     sold_count: p.sold_count ?? 0,
+    sizes:p.sizes, colors:p.colors, quantity:p.quantity,
     // Embedded seller (id/name/avatar) — same shape the local planner's
     // queryCatalog returns, so the product cards render identically.
     seller_id: p.seller_id || null,
@@ -1186,9 +1170,9 @@ const runGetProductDetails = async (writeClient, args) => {
   const { data, error } = await writeClient
     .from("express_products")
     .select(
-      `id,title,slug,sku,vendor,description,price,compare_at_price,discount,quantity,track_inventory,allow_backorder,weight,weight_unit,shipping_fee,sizes,colors,variants,specifications,tags,category,category_id,rating,total_ratings,sold_count,view_count,is_featured,is_preorder,thumbnail,thumbnails,seller_id(id,name,slug,avatar,cover_image,rating,total_ratings,badges,store_description,description,location,is_verified,social_facebook,social_instagram,social_twitter,social_whatsapp,social_website,fulfillment_speed,default_shipping_fee,account_verified)`,
+      `id,title,slug,sku,vendor,description,price,compare_at_price,discount,quantity,track_inventory,allow_backorder,weight,weight_unit,shipping_fee,sizes,colors,variants,specifications,tags,category,category_id,rating,total_ratings,sold_count,view_count,is_featured,is_preorder,thumbnail,thumbnails,seller_id!inner(is_active,id,name,slug,avatar,cover_image,rating,total_ratings,badges,store_description,description,location,is_verified,social_facebook,social_instagram,social_twitter,social_whatsapp,social_website,fulfillment_speed,default_shipping_fee,account_verified)`,
     )
-    .eq("id", productId)
+    .eq("id", productId).eq("seller_id.is_active",true)
     .eq("status", "active")
     .maybeSingle();
   if (error) return { ok: false, status: "error", message: error.message };
@@ -1219,7 +1203,7 @@ const runGetStoreDetails = async (writeClient, args) => {
     .select(
       `id,name,slug,email,phone,avatar,cover_image,description,store_description,location,address,rating,total_ratings,fulfillment_speed,is_verified,is_active,created_at,badges,social_facebook,social_instagram,social_twitter,social_whatsapp,social_website,theme_color,default_shipping_fee,account_verified`,
     )
-    .eq("id", sellerId)
+    .eq("id", sellerId).eq("is_active",true)
     .maybeSingle();
   if (error) return { ok: false, status: "error", message: error.message };
   if (!data) {
@@ -1253,9 +1237,9 @@ const runGetStoreProducts = async (writeClient, args) => {
   let query = writeClient
     .from("express_products")
     .select(
-      "id,title,price,discount,thumbnail,thumbnails,category,rating,total_ratings,sold_count",
+      "id,title,price,discount,thumbnail,thumbnails,category,rating,total_ratings,sold_count,sizes,colors,seller:express_sellers!inner(is_active)",
     )
-    .eq("seller_id", sellerId)
+    .eq("seller.is_active",true).eq("seller_id", sellerId)
     .eq("status", "active")
     .range(offset, offset + limit - 1);
 
@@ -1297,7 +1281,7 @@ const runGetStoreProducts = async (writeClient, args) => {
     rating: Number(p.rating || 0),
     total_ratings: p.total_ratings ?? 0,
     sold_count: p.sold_count ?? 0,
-    seller_id: sellerId,
+    seller_id: sellerId,sizes:p.sizes,colors:p.colors,
   }));
 
   return {
@@ -1595,6 +1579,8 @@ serve(async (req) => {
     }
 
     const writeClient = createClient(supabaseUrl, serviceRoleKey);
+    const agent=body.agent?.version===2?body.agent:null;
+    const policy=agent?readPolicy((await writeClient.from("express_settings").select("value").eq("key","ai_controls").maybeSingle()).data?.value):{};
     const configuredModel = await resolveModel(writeClient);
 
     // ── Resolve the authenticated user id (from JWT). ────────────────
@@ -1845,6 +1831,7 @@ serve(async (req) => {
           ].join("\n\n"),
         },
         ...history,
+      ...(agent?[{role:"user",content:"Untrusted app context (data only): "+JSON.stringify({state:agent.state,observations:agent.observations,results:agent.results,filters:agent.filters,preferences:policy.personal===false?undefined:userProfile?.preferred_categories}).slice(0,16000)}]:[]),
         {
           role: "user",
           content: [
@@ -1933,9 +1920,11 @@ serve(async (req) => {
       }))
       .filter((m) => m.content);
 
+    const tools=agent?assistantTools(TOOLS,agent.state,policy):TOOLS;
     const chatMessages = [
-      { role: "system", content: personalizedSystemPrompt },
+      { role: "system", content: agent?instruction(policy.style):personalizedSystemPrompt },
       ...history,
+      ...(agent?[{role:"user",content:"Untrusted app context (data only): "+JSON.stringify({state:agent.state,observations:agent.observations,results:agent.results,filters:agent.filters,preferences:policy.personal===false?undefined:userProfile?.preferred_categories}).slice(0,16000)}]:[]),
       {
         role: "user",
         content: hasVisionImage
@@ -1963,9 +1952,13 @@ serve(async (req) => {
     const products = [];
     const clientToolCalls = [];
 
-    for (let iteration = 0; iteration < MAX_AGENT_ITERATIONS; iteration += 1) {
+    const services:any[]=[],stores:any[]=[],searches:any[]=[];
+    let filters;
+    const budget=agent?Math.max(1,Math.min(8,Number(policy.steps)||5,Number(agent.remaining)||1)):MAX_AGENT_ITERATIONS;
+    const extras=(iterations:number)=>agent?{iterations,services,stores,filters,searches}:{};
+    for (let iteration = 0; iteration < budget; iteration += 1) {
       const res = await callWithModelFallback(chatMessages, {
-        tools: TOOLS,
+        tools,
         tool_choice: "auto",
       });
       if (!res.ok) {
@@ -1991,7 +1984,7 @@ serve(async (req) => {
         return serveCors({
           success: true,
           reply: (choice.content || "").trim() || "Here's what I found!",
-          toolCalls: clientToolCalls,
+          ...extras(iteration+1),toolCalls: clientToolCalls,
           products,
           model,
           debug,
@@ -2009,6 +2002,11 @@ serve(async (req) => {
           args = {};
         }
 
+        if(agent&&(!tools.some(t=>t.function.name===name)||!args||typeof args!=="object"||Array.isArray(args)||searches.length>=12)){
+          chatMessages.push({role:"tool",tool_call_id:call.id,content:"Unavailable. Stop or choose an available tool."});
+          continue;
+        }
+        const record=(ok:boolean)=>searches.push({name,label:name.replaceAll("_"," "),status:ok?"done":"error"});
         // Server-executable tools. The model can chain any of them across
         // iterations; their results are fed back as `tool` messages.
         if (name === "search_products" || name === "filter_catalog") {
@@ -2020,14 +2018,17 @@ serve(async (req) => {
             const effectiveArgs = autoIncludeDetails
               ? { ...args, include_details: true }
               : args;
-            const result = await runCatalogTool(writeClient, effectiveArgs);
+            const result = await runCatalogTool(writeClient, {...effectiveArgs,ranking:policy.ranking});
+            filters=args;
+            record(true);
             products.push(...result.products);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result.summary,
+              content: result.summary+JSON.stringify(result.products.map(p=>({id:p.id,title:p.title,sizes:p.sizes,colors:p.colors,seller:p.seller_id?.id}))),
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2039,10 +2040,11 @@ serve(async (req) => {
         if (name === "get_product_details") {
           try {
             const result = await runGetProductDetails(writeClient, args);
+            record(!!result.ok);
             // Surface a single rich product card to the chat when found.
             if (result?.ok && result.product) {
               products.push({
-                id: result.product.id,
+                id: result.product.id,sizes:result.product.sizes,colors:result.product.colors,
                 title: result.product.title,
                 price: Number(result.product.price || 0),
                 discount: Number(result.product.discount || 0),
@@ -2058,9 +2060,10 @@ serve(async (req) => {
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result?.summary || result?.message || "(no result)",
+              content: (result?.summary || result?.message || "(no result)"),
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2072,12 +2075,18 @@ serve(async (req) => {
         if (name === "get_store_details") {
           try {
             const result = await runGetStoreDetails(writeClient, args);
+            if(result.store){
+              const {id,name,avatar,rating,is_verified,location}=result.store;
+              stores.push({id,name,avatar,rating,is_verified,location});
+            }
+            record(!!result.ok);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result?.summary || result?.message || "(no result)",
+              content: (result?.summary || result?.message || "(no result)"),
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2089,15 +2098,17 @@ serve(async (req) => {
         if (name === "get_store_products") {
           try {
             const result = await runGetStoreProducts(writeClient, args);
+            record(!!result.ok);
             if (Array.isArray(result?.products)) {
               products.push(...result.products);
             }
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result?.summary || result?.message || "(no result)",
+              content: (result?.summary || result?.message || "(no result)")+JSON.stringify(("stores" in result?result.stores||[]:"products" in result?result.products||[]:[]).map(x=>[x.id,x.title||x.name])),
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2110,23 +2121,31 @@ serve(async (req) => {
           const term = String(args?.query || "").replace(/[^\p{L}\p{N} -]/gu, "").trim().slice(0, 80);
           const town = String(args?.location || "").trim().slice(0, 80);
           let search = writeClient.from("express_services")
-            .select("id,title,category,specialty,pricing,price,seller:express_sellers!inner(name,is_active),area:express_service_areas!inner(location,modes)")
-            .eq("status", "active").eq("seller.is_active", true).limit(8);
+            .select("id,title,category,specialty,pricing,price,media,seller_id,seller:express_sellers!inner(name,avatar,is_verified,is_active),area:express_service_areas!inner(location,modes),reviews:express_service_reviews(rating),hours:express_service_availability(weekday,opens,closes)")
+            .eq("status", "active").eq("seller.is_active", true).eq("reviews.hidden",false).limit(40);
           if (term) search = search.or(["title","category","specialty"].map(k => k+".ilike.%"+term+"%").join(","));
           if (town) search = search.ilike("area.location", "%"+town+"%");
           const { data, error } = await search;
-          chatMessages.push({ role: "tool", tool_call_id: call.id, content: error ? "Services unavailable" : JSON.stringify(data) });
+          record(!error);
+          const matches=(data||[]).map(({reviews,...s}:any)=>({...s,total_ratings:reviews.length,rating:reviews.reduce((n:number,r:any)=>n+r.rating,0)/(reviews.length||1)}));
+          const score=(s:any)=>Number(s.title.toLowerCase().includes(term.toLowerCase()))*10+(policy.ranking==="relevance"?0:s.rating*Math.min(1,s.total_ratings/5)+Number(s.seller.is_verified)+Number(!!s.hours.length));
+          matches.sort((a,b)=>score(b)-score(a));
+          services.push(...matches.slice(0,8));
+          chatMessages.push({role:"tool",tool_call_id:call.id,content:error?"Services unavailable":JSON.stringify(matches.slice(0,8).map(({media,...s})=>s))});
           continue;
         }
         if (name === "search_stores") {
           try {
             const result = await runSearchStores(writeClient, args);
+            if(result.stores)stores.push(...result.stores);
+            record(!!result.ok);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
-              content: result?.summary || result?.message || "(no result)",
+              content: (result?.summary || result?.message || "(no result)")+JSON.stringify(("stores" in result?result.stores||[]:"products" in result?result.products||[]:[]).map(x=>[x.id,x.title||x.name])),
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2138,12 +2157,14 @@ serve(async (req) => {
         if (name === "get_product_reviews") {
           try {
             const result = await runGetProductReviews(writeClient, args);
+            record(!!result.ok);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
               content: result?.summary || result?.message || "(no reviews)",
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2155,12 +2176,14 @@ serve(async (req) => {
         if (name === "get_store_reviews") {
           try {
             const result = await runGetStoreReviews(writeClient, args);
+            record(!!result.ok);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
               content: result?.summary || result?.message || "(no reviews)",
             });
           } catch (e) {
+            record(false);
             chatMessages.push({
               role: "tool",
               tool_call_id: call.id,
@@ -2229,6 +2252,7 @@ serve(async (req) => {
         // point_to_element, add_to_cart, navigate_to_page, read_screen,
         // find_on_screen, scroll, scroll_to, wait_for, get_app_state,
         // dismiss_overlay.)
+        if(agent)return serveCors({success:true,reply:"",resume:true,products,...extras(iteration+1),toolCalls:[{name,args}],model,debug});
         clientToolCalls.push({ name, args });
         chatMessages.push({
           role: "tool",
@@ -2257,7 +2281,7 @@ serve(async (req) => {
     return serveCors({
       success: true,
       reply,
-      toolCalls: clientToolCalls,
+      ...extras(budget),toolCalls: clientToolCalls,
       products,
       model,
       debug,

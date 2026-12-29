@@ -2139,7 +2139,7 @@ const buildFallbackDebug = (source = "Local planner fallback") => ({
   events: [{ message: source, status: "info" }],
 });
 
-const callAiAssistantWithRetry = async (body, maxAttempts = 5, { signal } = {}) => {
+const callAiAssistantWithRetry = async (body, maxAttempts = 2, { signal } = {}) => {
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -2170,20 +2170,23 @@ const callAiAssistantWithRetry = async (body, maxAttempts = 5, { signal } = {}) 
   throw lastError || new Error("AI service unavailable");
 };
 
-export const planTurn = async (text, history = [], image = null, userProfile = null, { signal } = {}) => {
+export const planTurn = async (text, history = [], image = null, userProfile = null, { signal, agent } = {}) => {
   try {
     const data = await callAiAssistantWithRetry({
       message: text,
+      agent,
       image: image || null,
       user_profile: userProfile || undefined,
       history: (Array.isArray(history) ? history : []).slice(-8).map((m) => ({
         role: m?.role === "assistant" ? "assistant" : "user",
         text: m?.text || "",
       })),
-    }, 5, { signal });
+    }, 2, { signal });
 
     return {
       reply: data.reply,
+      services:data.services, stores:data.stores, filters:data.filters, searches:data.searches,
+      iterations:data.iterations, resume:data.resume,
       toolCalls: data.toolCalls || [],
       // Server-executed catalog searches return their results here — the
       // chat UI renders them as interactive product cards.
@@ -2203,6 +2206,8 @@ export const planTurn = async (text, history = [], image = null, userProfile = n
             },
     };
   } catch (e) {
+    if(signal?.aborted) throw e;
+    if(agent?.observations?.length)return {reply:agent.observations.at(-1).message};
     console.warn(
       "[TagAI] remote planner unavailable, using local rules:",
       e?.message || e,

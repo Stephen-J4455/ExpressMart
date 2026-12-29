@@ -1,7 +1,12 @@
+import { useAssistantActions,useAssistantScroll,aiChoice } from "../../hooks/useAssistantActions";
 import { Directions } from "../../maps/Location";
 import { Trip } from "../../maps/Trip";
-import { useState } from "react";
-import { FlatList, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { BookingPhotos } from "./BookingPhotos";
+import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
+import { useTheme } from "../../context/ThemeContext";
+import { FlatList, View, StyleSheet } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useAuth } from "../../context/AuthContext";
 import { supabase } from "../../lib/supabase";
@@ -23,9 +28,118 @@ import {
   action,
   payment,
   bookingFields,
-  openAttachment,
 } from "./api";
-import { money, timeText, dayText } from "./model";
+import { money, timeText } from "./model";
+
+const historyStatuses = ["cancelled", "declined", "completed"];
+const statusLabels = {
+  awaiting_payment: "Awaiting payment",
+  requested: "Requested",
+  confirmed: "Confirmed",
+  negotiating: "Discussing price",
+  delivered: "Delivered",
+  completed: "Completed",
+  declined: "Declined",
+  cancelled: "Cancelled",
+  disputed: "In dispute",
+};
+
+function BookingSummary({ b, provider }) {
+  const { colors: c } = useTheme();
+  const [failed, setFailed] = useState(false);
+  const image = b.service?.media?.[0] || b.seller?.avatar;
+  const tone = ["confirmed", "completed", "delivered"].includes(b.status)
+    ? c.success
+    : ["cancelled", "declined"].includes(b.status)
+      ? c.muted
+      : b.status === "disputed"
+        ? c.badgeDanger
+        : c.primaryDark;
+  const date = new Date(b.starts_at).toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Africa/Accra",
+  });
+  return (
+    <>
+      <View style={card.line}>
+        <View style={[card.cover, { backgroundColor: c.primary + "16" }]}>
+          {image && !failed ? (
+            <Image
+              source={{ uri: image }}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              onError={() => setFailed(true)}
+            />
+          ) : (
+            <Ionicons
+              name="briefcase-outline"
+              size={28}
+              color={c.primaryDark}
+            />
+          )}
+        </View>
+        <View style={{ flex: 1, gap: 3 }}>
+          <View style={[card.badge, { backgroundColor: tone + "19" }]}>
+            <View style={[card.dot, { backgroundColor: tone }]} />
+            <T bold style={card.small}>
+              {statusLabels[b.status] || b.status}
+            </T>
+          </View>
+          <T big style={{ fontSize: 18, lineHeight: 23 }}>
+            {b.title}
+          </T>
+          <T muted>
+            {provider
+              ? b.customer?.full_name || "Customer"
+              : b.seller?.name || "Provider"}
+            {b.package ? " · " + b.package : ""}
+          </T>
+        </View>
+      </View>
+      <View style={[card.schedule, { backgroundColor: c.borderAlpha }]}>
+        <View style={card.line}>
+          <Ionicons name="calendar-outline" size={18} color={c.primaryDark} />
+          <T bold style={card.info}>
+            {date}
+          </T>
+        </View>
+        <View style={card.line}>
+          <Ionicons name="time-outline" size={18} color={c.primaryDark} />
+          <T style={card.info}>
+            {timeText(b.starts_at)}–{timeText(b.ends_at)} GMT · {b.mode}
+          </T>
+        </View>
+      </View>
+    </>
+  );
+}
+const card = StyleSheet.create({
+  line: { flexDirection: "row", alignItems: "center", gap: 10 },
+  cover: {
+    width: 80,
+    height: 88,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 16,
+    overflow: "hidden",
+  },
+  badge: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    borderRadius: 15,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  small: { fontSize: 12, lineHeight: 17, flexShrink: 1 },
+  schedule: { padding: 12, gap: 6, borderRadius: 14 },
+  info: { fontSize: 13, flex: 1 },
+});
 
 async function loadBookings(user, provider, bookingId) {
   let q = table("bookings")
@@ -68,42 +182,83 @@ export function Bookings({ route, navigation: nav }) {
     () => loadBookings(user, provider, bookingId),
     [user?.id, provider, bookingId],
   );
+  const [filter, setFilter] = useState("All");
+  const showFilters = !bookingId && !provider;
+  const aiScroll = useAssistantScroll();
+  useAssistantActions(showFilters?{"bookings.filter":aiChoice("Booking status",filter,setFilter,["All","Active","History"])}:{});
+  const rows = (state.data || []).filter(
+    (b) =>
+      !showFilters ||
+      filter === "All" ||
+      (filter === "History") === historyStatuses.includes(b.status),
+  );
   return (
     <Page
       title={provider ? "Provider requests" : "My bookings"}
       state={state}
       list
     >
-      <FlatList
-        data={state.data || []}
+      <FlatList {...aiScroll}
+        data={rows}
+        onRefresh={state.reload}
+        refreshing={!!state.busy && !!state.data}
         keyExtractor={(b) => b.id}
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
-          <Row>
-            {bookingId && (
+          <View style={{ gap: 12 }}>
+            <Row>
+              {bookingId && (
+                <Btn
+                  secondary
+                  onPress={() => nav.replace("Bookings", { provider })}
+                >
+                  All bookings
+                </Btn>
+              )}
               <Btn
                 secondary
-                onPress={() => nav.replace("Bookings", { provider })}
+                onPress={() =>
+                  nav.navigate(provider ? "ServiceStudio" : "Services")
+                }
               >
-                All bookings
+                {provider ? "My services" : "Find services"}
               </Btn>
+            </Row>
+            {showFilters && (
+              <Choices
+                values={["All", "Active", "History"]}
+                value={filter}
+                set={setFilter}
+              />
             )}
-            <Btn
-              secondary
-              onPress={() =>
-                nav.navigate(provider ? "ServiceStudio" : "Services")
-              }
-            >
-              {provider ? "My services" : "Find services"}
-            </Btn>
-          </Row>
+          </View>
         }
         ListEmptyComponent={
-          !state.busy ? <T muted>No bookings here yet.</T> : null
+          !state.busy && !state.error ? (
+            <View style={{ alignItems: "center", paddingVertical: 36, gap: 6 }}>
+              <T big>
+                {showFilters && filter === "Active"
+                  ? "No active bookings"
+                  : showFilters && filter === "History"
+                    ? "No past bookings"
+                    : "No bookings yet"}
+              </T>
+              <T muted>
+                {provider
+                  ? "Customer requests will appear here."
+                  : "Your service appointments will appear here."}
+              </T>
+            </View>
+          ) : null
         }
         renderItem={({ item }) => (
-          <Booking b={item} provider={provider} refresh={state.reload} />
+          <Booking
+            b={item}
+            provider={provider}
+            refresh={state.reload}
+            checkout={route.params?.checkout === true && item.id === bookingId}
+          />
         )}
       />
     </Page>
@@ -142,10 +297,11 @@ function InlineBooking({ id, provider }) {
   );
 }
 
-function Booking({ b, provider, refresh, inline }) {
+function Booking({ b, provider, refresh, inline, checkout }) {
   const nav = useNavigation(),
     { user } = useAuth(),
     { run, working } = useTask();
+  const [reporting, setReporting] = useState(false);
   const [cancelConfirm, setCancelConfirm] = useState(false);
   const [amount, setAmount] = useState(""),
     [note, setNote] = useState(""),
@@ -166,25 +322,33 @@ function Booking({ b, provider, refresh, inline }) {
   const pay = (verify) =>
     run(
       async () => {
-        await payment(
-          verify
-            ? { action: "verify", reference: b.pending.reference }
-            : { action: "start", booking_id: b.id, purpose: "booking" },
-        );
-        refresh();
+        try {
+          await payment(
+            verify
+              ? { action: "verify", reference: b.pending.reference }
+              : { action: "start", booking_id: b.id, purpose: "booking" },
+          );
+        } finally {
+          refresh();
+        }
       },
       verify ? "Payment verified" : null,
     );
+  const draft = b.fee_only && b.status === "awaiting_payment";
+  const started = useRef(false);
+  useEffect(() => {
+    if (!checkout || !draft || provider || started.current) return;
+    started.current = true;
+    nav.setParams({ checkout: false });
+    pay(false);
+  }, [checkout, draft, provider, nav, pay]);
   const due =
     b.paid > 0 || !b.deposit
       ? b.amount - b.paid
       : Math.round(b.amount * b.deposit) / 100;
   return (
     <Panel>
-      <T muted>
-        {b.status.toUpperCase()} · {b.mode}
-      </T>
-      <T big>{b.title}</T>
+      <BookingSummary b={b} provider={provider} />
       {!!b.travel_fee && (
         <T>
           Travel · {money(b.travel_fee)}{" "}
@@ -205,27 +369,19 @@ function Booking({ b, provider, refresh, inline }) {
         ) : (
           <Directions pin={b.visit_pin} />
         ))}
-      <T bold>
-        {dayText(b.starts_at)} · {timeText(b.starts_at)}–{timeText(b.ends_at)}{" "}
-        GMT
-      </T>
-      <T>
-        {provider ? b.customer?.full_name || "Customer" : b.seller?.name}
-        {b.package ? " · " + b.package : ""}
-      </T>
-      {!!b.notes && <T>{b.notes}</T>}
-      {!!b.photos.length && (
-        <Row>
-          {b.photos.map((path, i) => (
-            <Btn
-              secondary
-              key={path}
-              onPress={() => run(() => openAttachment(path))}
-            >
-              Photo {i + 1}
-            </Btn>
-          ))}
-        </Row>
+      {!!b.notes && (
+        <View style={{ gap: 3 }}>
+          <T muted bold style={card.small}>
+            Job notes
+          </T>
+          <T>{b.notes}</T>
+        </View>
+      )}
+      <BookingPhotos paths={b.photos} />
+      {draft && (
+        <T bold>
+          Your request will be sent once Tagit verifies the booking fee.
+        </T>
       )}
       {b.fee_only && (
         <>
@@ -238,30 +394,32 @@ function Booking({ b, provider, refresh, inline }) {
               ? "Collect the service price and travel directly after the job. Tagit keeps only the booking fee."
               : "Pay the provider separately after the job. The Tagit fee is not a deposit."}
           </T>
-          {provider && b.status === "confirmed" && b.paid > 0 && (
-            <Btn
-              secondary
-              disabled={working}
-              onPress={() =>
-                cancelConfirm
-                  ? run(async () => {
-                      try {
-                        await payment({
-                          action: "cancel_paid_visit",
-                          booking_id: b.id,
-                        });
-                      } finally {
-                        refresh();
-                      }
-                    }, "Refund requested")
-                  : setCancelConfirm(true)
-              }
-            >
-              {cancelConfirm
-                ? "Confirm cancellation and refund"
-                : "Cancel and refund booking fee"}
-            </Btn>
-          )}
+          {provider &&
+            ["requested", "confirmed"].includes(b.status) &&
+            b.paid > 0 && (
+              <Btn
+                secondary
+                disabled={working}
+                onPress={() =>
+                  cancelConfirm
+                    ? run(async () => {
+                        try {
+                          await payment({
+                            action: "cancel_paid_visit",
+                            booking_id: b.id,
+                          });
+                        } finally {
+                          refresh();
+                        }
+                      }, "Refund requested")
+                    : setCancelConfirm(true)
+                }
+              >
+                {cancelConfirm
+                  ? "Confirm cancellation and refund"
+                  : "Cancel and refund booking fee"}
+              </Btn>
+            )}
           {b.refund && (
             <Btn
               disabled={working}
@@ -338,7 +496,7 @@ function Booking({ b, provider, refresh, inline }) {
         </Btn>
       )}
       {!provider &&
-        ["confirmed", "delivered"].includes(b.status) &&
+        (draft || ["confirmed", "delivered"].includes(b.status)) &&
         due > 0 && (
           <Row>
             <Btn disabled={working} onPress={() => pay(false)}>
@@ -386,7 +544,7 @@ function Booking({ b, provider, refresh, inline }) {
         </>
       )}
       <Row>
-        {!inline && (
+        {!inline && !!b.conversation_id && (
           <Btn
             secondary
             icon="chatbubble-outline"
@@ -407,7 +565,9 @@ function Booking({ b, provider, refresh, inline }) {
             Chat
           </Btn>
         )}
-        {["requested", "negotiating", "confirmed"].includes(b.status) &&
+        {["awaiting_payment", "requested", "negotiating", "confirmed"].includes(
+          b.status,
+        ) &&
           !b.paid &&
           !b.pending && (
             <Btn secondary disabled={working} onPress={() => act("cancel")}>
@@ -419,19 +579,30 @@ function Booking({ b, provider, refresh, inline }) {
       {!!b.resolution && <T>Resolution · {b.resolution}</T>}
       {["confirmed", "delivered", "completed"].includes(b.status) && (
         <>
-          <Field
-            label="Report an issue"
-            placeholder="Describe the issue or refund request"
-            value={reason}
-            set={setReason}
-          />
           <Btn
             secondary
-            disabled={working || reason.trim().length < 5}
-            onPress={() => act("dispute", { reason })}
+            icon="flag-outline"
+            onPress={() => setReporting((v) => !v)}
           >
-            Open dispute
+            {reporting ? "Close report" : "Report an issue"}
           </Btn>
+          {reporting && (
+            <>
+              <Field
+                label="What happened?"
+                placeholder="Describe the issue or refund request"
+                value={reason}
+                set={setReason}
+              />
+              <Btn
+                secondary
+                disabled={working || reason.trim().length < 5}
+                onPress={() => act("dispute", { reason })}
+              >
+                Open dispute
+              </Btn>
+            </>
+          )}
         </>
       )}
     </Panel>
