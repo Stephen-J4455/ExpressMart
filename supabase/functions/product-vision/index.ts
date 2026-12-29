@@ -1,3 +1,5 @@
+/// <reference lib="deno.ns" />
+import { readVisionStream } from "../_shared/productStream.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -71,6 +73,8 @@ const waitBeforeRetry = (attempt: number) =>
   );
 
 const resolveModel = async () => {
+  const dedicated = Deno.env.get("PRODUCT_VISION_MODEL")?.trim();
+  if (dedicated) return { model: dedicated, source: "PRODUCT_VISION_MODEL" };
   try {
     const url = Deno.env.get("SUPABASE_URL");
     const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -98,13 +102,13 @@ const resolveModel = async () => {
   }
 };
 
-const checkImageSupport = async (apiKey: string, requestedModel: string) => {
+const loadCatalog = async (apiKey: string) => {
   let lastError;
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const response = await fetch(OPENROUTER_MODELS_URL, {
         headers: { Authorization: `Bearer ${apiKey}` },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) {
         const errorText = await response.text();
@@ -115,47 +119,97 @@ const checkImageSupport = async (apiKey: string, requestedModel: string) => {
 
       const payload = await response.json();
       const models = Array.isArray(payload?.data) ? payload.data : [];
-      if (requestedModel === "openrouter/free") {
-        const freeVisionModel = models.find(
-          (model: any) => isFreeModel(model) && supportsImageInput(model),
-        );
-        if (freeVisionModel)
-          return { supported: true, checkedModel: freeVisionModel.id };
-        lastError = new Error(
-          "OpenRouter has no available free model that accepts image input",
-        );
-      } else {
-        const selected = models.find(
-          (model: any) => model?.id === requestedModel,
-        );
-        if (!selected) {
-          return {
-            supported: false,
-            checkedModel: requestedModel,
-            reason: `Model '${requestedModel}' was not found in OpenRouter`,
-          };
-        } else if (supportsImageInput(selected)) {
-          return { supported: true, checkedModel: requestedModel };
-        } else {
-          return {
-            supported: false,
-            checkedModel: requestedModel,
-            reason: `Model '${requestedModel}' does not support image input`,
-          };
-        }
-      }
+      if (!models.length) throw new Error("Empty model catalog");
+      return models;
     } catch (error) {
       lastError = error;
     }
-    if (attempt < MAX_RETRIES - 1) await waitBeforeRetry(attempt);
+    if (!attempt) await waitBeforeRetry(attempt);
   }
-  throw lastError || new Error("Could not find an image-capable model");
+  throw lastError;
+};
+
+// Only public model metadata is shared within a warm worker.
+let catalog: { models: any[]; expires: number } | undefined;
+let pending: Promise<any[]> | undefined;
+const getCatalog = (apiKey: string) => {
+  if (catalog && Date.now() < catalog.expires) return catalog.models;
+  return pending ??= loadCatalog(apiKey).then((models) => {
+    catalog = { models, expires: Date.now() + 60000 };
+    return models;
+  }).finally(() => { pending = undefined; });
+};
+
+const checkImageSupport = (models: any[], requestedModel: string) => {
+  if (requestedModel === "openrouter/free") {
+    const freeVisionModel = models.find(
+      (model: any) => isFreeModel(model) && supportsImageInput(model),
+    );
+    if (freeVisionModel)
+      return { supported: true, checkedModel: freeVisionModel.id };
+    throw new Error(
+      "OpenRouter has no available free model that accepts image input",
+    );
+  } else {
+    const selected = models.find(
+      (model: any) => model?.id === requestedModel,
+    );
+    if (!selected) {
+      return {
+        supported: false,
+        checkedModel: requestedModel,
+        reason: `Model '${requestedModel}' was not found in OpenRouter`,
+      };
+    } else if (supportsImageInput(selected)) {
+      return { supported: true, checkedModel: requestedModel };
+    } else {
+      return {
+        supported: false,
+        checkedModel: requestedModel,
+        reason: `Model '${requestedModel}' does not support image input`,
+      };
+    }
+  }
 };
 
 serve(async (req) => {
   if (req.method === "OPTIONS")
     return new Response("ok", { headers: corsHeaders });
 
+  let body;
+  try {
+    body = await req.json();
+  } catch {
+    return responseJson({ success: false, error: "Invalid request" }, 400);
+  }
+  if (body?.stream !== true) return generate(body, req.signal);
+
+  const encoder = new TextEncoder();
+  const stop = new AbortController();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (data: unknown) => {
+        if (!stop.signal.aborted)
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+      };
+      try {
+        const result = await generate(body, AbortSignal.any([req.signal, stop.signal]),
+          (preview) => send({ preview }));
+        send({ result: await result.json() });
+      } finally {
+        if (!stop.signal.aborted) controller.close();
+      }
+    },
+    cancel() { stop.abort(); },
+  });
+  return new Response(stream, { headers: {
+    ...corsHeaders, "Content-Type": "text/event-stream", "Cache-Control": "no-store",
+  } });
+});
+
+async function generate(body: any, signal: AbortSignal,
+  preview?: (fields: Record<string, string>) => void) {
+  const started = Date.now();
   const debug = {
     requestedModel: DEFAULT_MODEL,
     modelSource: "Database setting not yet resolved",
@@ -172,14 +226,8 @@ serve(async (req) => {
     const apiKey = Deno.env.get("OPENROUTER_API_KEY");
     if (!apiKey) throw new Error("OPENROUTER_API_KEY is not configured");
 
-    const body = await req.json();
+
     const image = String(body?.image || "");
-    const requestedPrice =
-      body?.price != null && body.price !== "" ? Number(body.price) : null;
-    const requestedQuantity =
-      body?.quantity != null && body.quantity !== ""
-        ? Number(body.quantity)
-        : null;
     const availableCategories = Array.isArray(body?.categories)
       ? body.categories
           .map((value: unknown) => String(value).trim())
@@ -220,7 +268,8 @@ serve(async (req) => {
     }
 
     trace("Reading model from express_settings.ai_model");
-    const configured = await resolveModel();
+    const [configured, models] = await Promise.all([resolveModel(), getCatalog(apiKey)]);
+    trace(`Model setup complete in ${Date.now() - started} ms`);
     const preferredModel = configured.model;
     const fallbackModel = DEFAULT_MODEL;
     debug.requestedModel = preferredModel;
@@ -234,7 +283,7 @@ serve(async (req) => {
     // Keep the database model as the primary candidate. Only move to the free
     // fallback when the configured model is known to be invalid or unusable.
     trace(`Checking image support in ${OPENROUTER_MODELS_URL}`);
-    let primaryCapability = await checkImageSupport(apiKey, preferredModel);
+    const primaryCapability = checkImageSupport(models, preferredModel);
     let requestModels = [preferredModel];
     let selectionSource =
       preferredModel === DEFAULT_MODEL
@@ -244,9 +293,8 @@ serve(async (req) => {
     if (!primaryCapability.supported) {
       selectionSource = `Fallback: ${primaryCapability.reason}; using ${fallbackModel}`;
       trace(selectionSource);
-      const fallbackCapability = await checkImageSupport(apiKey, fallbackModel);
+      const fallbackCapability = checkImageSupport(models, fallbackModel);
       requestModels = [
-        preferredModel,
         fallbackModel,
         fallbackCapability.checkedModel,
       ].filter(Boolean);
@@ -282,14 +330,17 @@ serve(async (req) => {
       ...new Set([...(debug.modelNames || []), ...requestModelsUnique]),
     ];
     let openRouterResponse;
+    const generationStart = Date.now();
     let lastGenerationError;
     let product;
     for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+      signal.throwIfAborted();
+      if (attempt) preview?.({});
       const requestModel =
         requestModelsUnique[Math.min(attempt, requestModelsUnique.length - 1)];
       debug.selectedModel = requestModel;
       debug.selectionSource =
-        requestModel === preferredModel
+        attempt === 0
           ? selectionSource
           : "Fallback: first free image-capable entry from OpenRouter /api/v1/models";
       debug.modelsUsed = [
@@ -304,7 +355,7 @@ serve(async (req) => {
       try {
         openRouterResponse = await fetch(OPENROUTER_URL, {
           method: "POST",
-          signal: AbortSignal.timeout(25000),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
           headers: {
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": "application/json",
@@ -313,6 +364,8 @@ serve(async (req) => {
           },
           body: JSON.stringify({
             model: requestModel,
+            stream: Boolean(preview),
+            provider: { sort: "latency" },
             temperature: 0.2,
             max_tokens: 1200,
             messages: [
@@ -326,7 +379,7 @@ serve(async (req) => {
                 content: [
                   {
                     type: "text",
-                    text: `Analyze this product image and create a detailed but honest listing draft.${body?.category ? ` Current category context: ${String(body.category)}.` : ""} Available store categories: ${availableCategories.length ? availableCategories.join(", ") : "none provided"}. Seller-entered inventory values: price=${requestedPrice != null && Number.isFinite(requestedPrice) ? requestedPrice : "not provided"}, quantity=${requestedQuantity != null && Number.isFinite(requestedQuantity) ? requestedQuantity : "not provided"}. Use this exact JSON shape: {"category":"string","title":"string","description":"string","price":"number|nullable","quantity":"number|nullable","specifications":[{"key":"string","value":"string"}],"tags":["string"]}. Choose exactly one category from the available store categories when possible; if none fit, return an empty category. Fill price and quantity from the seller-entered values when they are provided, otherwise leave them as null or omit them. Make the description about 80-140 words and naturally incorporate the visible product details, likely use, appearance, materials, components, and practical benefits. Extract 4-8 useful specifications when the image supports them, such as color, material, style, dimensions, included components, controls, compatibility, or condition. Use an empty array for details that cannot be determined confidently.`,
+                    text: `Analyze this product image and create a detailed but honest listing draft.${body?.category ? ` Current category context: ${String(body.category)}.` : ""} Available store categories: ${availableCategories.length ? availableCategories.join(", ") : "none provided"}. Return fields in this order: {"title":"string","category":"string","description":"string","specifications":[{"key":"string","value":"string"}],"tags":["string"]}. Choose one available category or an empty string if none fits. Make the description about 80-140 words and naturally incorporate the visible product details, likely use, appearance, materials, components, and practical benefits. Extract 4-8 useful specifications when the image supports them, such as color, material, style, dimensions, included components, controls, compatibility, or condition. Use an empty array for details that cannot be determined confidently.`,
                   },
                   { type: "image_url", image_url: { url: image } },
                 ],
@@ -335,7 +388,9 @@ serve(async (req) => {
           }),
         });
         if (openRouterResponse.ok) {
-          const result = await openRouterResponse.json();
+          const result = preview && openRouterResponse.headers.get("content-type")?.includes("text/event-stream")
+            ? await readVisionStream(openRouterResponse, preview)
+            : await openRouterResponse.json();
           const content = result?.choices?.[0]?.message?.content;
           try {
             product = extractJson(contentToText(content));
@@ -351,6 +406,9 @@ serve(async (req) => {
           }
         } else {
           const errorText = await openRouterResponse.text();
+          if ([400, 401, 402, 403, 413, 422].includes(openRouterResponse.status)) {
+            return responseJson({ success: false, error: `Vision request rejected (${openRouterResponse.status})`, debug }, 502);
+          }
           lastGenerationError = new Error(
             `Vision model error (${openRouterResponse.status}): ${errorText.slice(0, 300)}`,
           );
@@ -359,7 +417,7 @@ serve(async (req) => {
         lastGenerationError = error;
       }
       trace(
-        `Provider attempt ${attempt + 1} failed; ${attempt < MAX_RETRIES - 1 ? "retrying selected image-capable model" : "returning to client retry loop"}`,
+        `Provider attempt ${attempt + 1} failed; ${attempt < MAX_RETRIES - 1 ? "retrying selected image-capable model" : "stopping"}`,
         "error",
       );
       if (attempt < MAX_RETRIES - 1) await waitBeforeRetry(attempt);
@@ -370,11 +428,11 @@ serve(async (req) => {
       `Response model: ${debug.actualModel || "not reported by provider"}`,
       "done",
     );
-    trace("Parsed product draft; client will validate required fields", "done");
+    trace(`Generation took ${Date.now() - generationStart} ms. Server total ${Date.now() - started} ms`, "done");
     return responseJson({ success: true, product, debug });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     trace(message, "error");
     return responseJson({ success: false, error: message, debug }, 500);
   }
-});
+}

@@ -72,7 +72,8 @@ Keep existing values unless you intend to change them. Use the project's **Edge 
 | `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY` | Existing Paystack integration. Keep the pair in the same environment. |
 | `STOREFRONT_URL` | Storefront callback validation. Use the deployed storefront origin including HTTPS. |
 | `PAYSTACK_CALLBACK_URL` | Optional default payment return URL. Preserve existing routing. |
-| `OPENROUTER_API_KEY` | Tag AI service discovery. |
+| `OPENROUTER_API_KEY` | Tag AI service discovery and product photo drafts. |
+| `PRODUCT_VISION_MODEL` | Optional OpenRouter image model ID for `product-vision`. Overrides `express_settings.ai_model` for product drafts only. Leave unset to follow the admin setting. |
 
 To add only the Geoapify server key without putting its value in shell history, run the following in Bash.
 

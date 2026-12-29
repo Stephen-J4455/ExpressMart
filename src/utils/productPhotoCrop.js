@@ -17,3 +17,17 @@ export function toPixelCrop(crop) {
     height: size,
   };
 }
+
+// Keep the source point beneath the initial midpoint under the moving fingers.
+export function movePhotoCrop(asset, start, from, to, frame) {
+  const rect = getProductPhotoCrop(asset, start);
+  const ratio = from.distance && to.distance ? to.distance / from.distance : 1;
+  const zoom = Math.max(1, Math.min(4, start.zoom * ratio));
+  const size = Math.min(asset.width, asset.height) / zoom;
+  const center = (axis, origin, length) => {
+    const point = origin + from[axis] * rect.width / frame;
+    const offset = point - to[axis] * size / frame;
+    return (Math.min(length - size, Math.max(0, offset)) + size / 2) / length;
+  };
+  return { zoom, x: center("x", rect.originX, asset.width), y: center("y", rect.originY, asset.height) };
+}

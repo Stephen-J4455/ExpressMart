@@ -63,7 +63,7 @@ export const validateProductDraft = (product) => {
         spec && typeof spec.key === "string" && typeof spec.value === "string",
     )
   ) {
-    throw new Error("AI returned an incomplete or invalid draft; trying again");
+    throw new Error("AI returned an incomplete or invalid draft");
   }
   return product;
 };
@@ -77,13 +77,17 @@ export const runProductCreationAgent = async ({
   delay = agentDelay,
   timeoutMs = 120000,
 }) => {
+  const started = Date.now();
   let image;
   for (let attempt = 1; !signal.aborted; attempt += 1) {
     const emit = (message, status = "info") =>
       onEvent({ message, status, attempt });
     try {
       emit(`Attempt ${attempt}: preparing product image`, "active");
-      if (!image) image = await agentTask(prepare, signal, timeoutMs);
+      if (!image) {
+        image = await agentTask(prepare, signal, timeoutMs);
+        emit(`Image ready in ${Date.now() - started} ms`);
+      }
       emit(
         "Requesting vision analysis; awaiting server model selection",
         "active",
@@ -99,19 +103,49 @@ export const runProductCreationAgent = async ({
       for (const event of debugPayload?.events || []) {
         emit(event.message, event.status || "info");
       }
-      if (!result?.success)
-        throw new Error(result?.error || "Vision request failed");
+      if (!result?.success) {
+        // The edge function already retries provider failures.
+        throw Object.assign(new Error(result?.error || "Vision request failed"), {
+          retryable: false,
+        });
+      }
       emit("Validating generated draft", "active");
       const product = validateProductDraft(result.product);
-      emit("Draft validation passed", "done");
+      emit(`Draft validated in ${Date.now() - started} ms total`, "done");
       return product;
     } catch (error) {
       if (signal.aborted) throw abortError();
       emit(error?.message || "Generation failed", "error");
-      const delayMs = Math.min(30000, 2000 * 2 ** Math.min(attempt - 1, 4));
+      if (!image || attempt >= 2 || error?.retryable === false ||
+          Date.now() - started >= 15000) throw error;
+      const delayMs = 500;
       emit(`Retrying in ${delayMs / 1000}s. Cancel to stop.`, "waiting");
       await delay(delayMs, signal);
     }
   }
   throw abortError();
 };
+
+// One validated draft per mounted seller screen. Never persist photos or inventory.
+export function createDraftCache() {
+  let last;
+  return {
+    read(image, context) {
+      if (!last || last.expires <= Date.now()) last = undefined;
+      return last && last.image === image && last.context === context
+        ? last.product : null;
+    },
+    save(image, context, draft) {
+      const { title, category, description, specifications, tags } = validateProductDraft(draft);
+      last = { image, context, expires: Date.now() + 300000,
+        product: { title, category, description, specifications, tags } };
+    },
+  };
+}
+
+export function draftFailureMessage(error) {
+  if (/429|rate.limit/i.test(error?.message || "")) {
+    return "Tag AI is busy. Try again in a minute or continue manually.";
+  }
+  return "Couldn't create the draft. Try again or enter the details manually.";
+}

@@ -32,6 +32,7 @@ import { useNavigation } from "@react-navigation/native";
 import { dimensionSuffix, isProductPreview } from "../utils/productPreview";
 import * as ImagePicker from "expo-image-picker";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { ProductDraftProgress } from "../components/ProductDraftProgress";
 import { ProductPhotoCropper } from "../components/ProductPhotoCropper";
 // expo-file-system v57 deprecated createUploadTask on the main entry (it now
 // throws). The working implementation lives in the legacy subpath, which is
@@ -70,7 +71,8 @@ import {
 import { CustomerLoadingAnimation } from "../components/CustomerLoadingAnimation";
 import { ProductCardPlaceholder } from "../components/ProductCardPlaceholder";
 import { quickActions } from "../data/quickActions";
-import { runProductCreationAgent } from "../services/productCreationAgent";
+import { visionImage, requestVision } from "../services/productVision";
+import { createDraftCache, draftFailureMessage, runProductCreationAgent } from "../services/productCreationAgent";
 
 const DEFAULT_CATEGORIES = [
   { id: "default-fashion", name: "Fashion", icon: "shirt-outline" },
@@ -506,6 +508,8 @@ export const SellerAdminScreen = ({ navigation, route }) => {
   const [agentPromptVisible, setAgentPromptVisible] = useState(false);
   const agentPromptResolverRef = useRef(null);
   const agentRunRef = useRef(null);
+  const [draftPreview, setDraftPreview] = useState(null);
+  const draftCache = useMemo(() => createDraftCache(), [sellerId, user?.id]);
   const autoCreateBusy = agentPromptVisible || generatingProduct;
   const cancelProductAgent = useCallback(() => {
     const resolvePrompt = agentPromptResolverRef.current;
@@ -522,7 +526,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           id: `cancel-${Date.now()}`,
           time: new Date().toLocaleTimeString(),
           message:
-            "Cancelled. No more retries; late responses will be ignored.",
+            "Creation cancelled. Your edits are unchanged.",
           status: "cancelled",
         },
       ]);
@@ -2215,6 +2219,9 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       return;
     }
 
+    // Start local work only. No photo leaves the device before confirmation.
+    const prepared = (compressed ? visionImage(compressed) : Promise.resolve(existingImageUrl))
+      .then(image => ({ image }), error => ({ error }));
     const requestedPriceAndQuantity = await promptForAutoCreatePricing();
     if (!requestedPriceAndQuantity || requestedPriceAndQuantity.cancelled) {
       return;
@@ -2248,6 +2255,7 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       ]);
     };
 
+    setDraftPreview(null);
     setGeneratingProduct(true);
     setAgentActivity([]);
     setAgentDebug(null);
@@ -2258,6 +2266,9 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       "active",
     );
     try {
+      const names = categories.map(item => item.name).filter(Boolean);
+      const context = JSON.stringify([category || null, names]);
+      let cacheHit = false;
       const generated = await runProductCreationAgent({
         signal: controller.signal,
         onEvent: ({ message, status, attempt }) =>
@@ -2266,55 +2277,26 @@ export const SellerAdminScreen = ({ navigation, route }) => {
           if (isCurrent()) setAgentDebug(debug);
         },
         prepare: async () => {
-          let image;
-          if (compressed) {
-            let base64;
-            if (Platform.OS === "web") {
-              const blob = compressed.pickedFile;
-              if (!blob) throw new Error("Compressed image is not ready");
-              const buffer = await blob.arrayBuffer();
-              const bytes = new Uint8Array(buffer);
-              let binary = "";
-              for (let index = 0; index < bytes.length; index += 1) {
-                binary += String.fromCharCode(bytes[index]);
-              }
-              base64 = btoa(binary);
-            } else {
-              base64 = await FileSystem.readAsStringAsync(compressed.uri, {
-                encoding: FileSystem.EncodingType.Base64,
-              });
-            }
-            image = `data:image/jpeg;base64,${base64}`;
-          } else {
-            image = existingImageUrl;
-          }
-
-          return image;
+          const result = await prepared;
+          if (result.error) throw result.error;
+          return result.image;
         },
         request: async (image, signal) => {
-          const { data, error } = await supabase.functions.invoke(
-            "product-vision",
-            {
-              body: {
-                image,
-                category: category || null,
-                categories: categories.map((item) => item.name).filter(Boolean),
-                price: requestedPrice,
-                quantity: requestedQuantity,
-              },
-              signal,
-            },
-          );
-          if (error) {
-            if (error.context?.clone) {
-              const payload = await error.context.clone().json();
-              if (payload?.error) return payload;
-            }
-            throw new Error(error.message || "Vision request failed");
+          const cached = draftCache.read(image, context);
+          if (cached) {
+            cacheHit = true;
+            addAgentActivity("Reused recent photo draft", "done");
+            return { success: true, product: cached };
           }
-          return data;
+          setDraftPreview(null);
+          return requestVision({ image, category: category || null, categories: names },
+            signal, fields => {
+              if (isCurrent() && !signal.aborted) setDraftPreview(fields);
+            });
         },
       });
+      if (!isCurrent()) return;
+      if (!cacheHit) draftCache.save((await prepared).image, context, generated);
       if (!isCurrent()) return;
       addAgentActivity("Navigating to Basics", "active");
       setProductFormStep(2);
@@ -2343,27 +2325,13 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         addAgentActivity("Inserting product description");
         setDescription(String(generated.description));
       }
-      if (generated.price != null && Number.isFinite(Number(generated.price))) {
-        const nextPrice = Number(generated.price);
-        setPrice(String(nextPrice));
-        addAgentActivity(`Set suggested price: GH₵${nextPrice.toFixed(2)}`);
-      } else if (requestedPrice != null && Number.isFinite(requestedPrice)) {
+      if (requestedPrice != null && Number.isFinite(requestedPrice)) {
         setPrice(String(requestedPrice));
         addAgentActivity(
           `Set confirmed price: GH₵${requestedPrice.toFixed(2)}`,
         );
       }
       if (
-        generated.quantity != null &&
-        Number.isFinite(Number(generated.quantity))
-      ) {
-        const nextQuantity = Math.max(
-          0,
-          Math.round(Number(generated.quantity)),
-        );
-        setQuantity(String(nextQuantity));
-        addAgentActivity(`Set suggested quantity: ${nextQuantity}`);
-      } else if (
         requestedQuantity != null &&
         Number.isFinite(requestedQuantity)
       ) {
@@ -2401,8 +2369,9 @@ export const SellerAdminScreen = ({ navigation, route }) => {
       );
     } catch (error) {
       if (isCurrent()) {
-        addAgentActivity(error?.message || "Could not apply draft", "error");
-        toast.error("Could not apply draft", "Please try Auto-create again.");
+        const message = draftFailureMessage(error);
+        addAgentActivity(message, "failed");
+        toast.error("Auto-create stopped", message);
       }
     } finally {
       if (agentRunRef.current === controller) {
@@ -5909,7 +5878,8 @@ export const SellerAdminScreen = ({ navigation, route }) => {
         visible={modalVisible}
         animationType="slide"
         onRequestClose={() => {
-          if (!productPhotoBatch) closeProductModal();
+          if (generatingProduct) cancelProductAgent();
+          else if (!productPhotoBatch) closeProductModal();
           else if (!pickingProductPhoto) setProductPhotoBatch(null);
         }}
       >
@@ -5923,8 +5893,17 @@ export const SellerAdminScreen = ({ navigation, route }) => {
             onApply={applyProductPhotoCrops}
           />
         )}
+        {generatingProduct && (
+          <ProductDraftProgress
+            uri={imageCompression[imageUris[0]]?.uri || imageUris[0] || existingImageUrls[0]}
+            preview={draftPreview}
+            waiting={agentActivity.at(-1)?.status === "waiting"}
+            cancel={cancelProductAgent}
+            insets={insets}
+          />
+        )}
         <KeyboardAvoidingView
-          style={[styles.modalContainer, productPhotoBatch && { display: "none" }]}
+          style={[styles.modalContainer, (productPhotoBatch || generatingProduct) && { display: "none" }]}
           behavior="padding"
           keyboardVerticalOffset={0}
         >
@@ -6436,42 +6415,11 @@ export const SellerAdminScreen = ({ navigation, route }) => {
                   </Text>
                 </View>
 
-                {agentActivity.length > 0 && (
-                  <View
-                    style={[styles.agentActivityPanel, { marginBottom: 8 }]}
-                  >
-                    <View style={styles.agentActivityHeader}>
-                      {generatingProduct && (
-                        <ActivityIndicator size="small" color={accent} />
-                      )}
-                      <Text
-                        style={[
-                          styles.agentActivityTitle,
-                          { color: accent, flex: 1 },
-                        ]}
-                      >
-                        {generatingProduct
-                          ? "Creating product details..."
-                          : "Product details ready for review"}
-                      </Text>
-                      {generatingProduct && (
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel product creation"
-                          onPress={cancelProductAgent}
-                          style={{ padding: 8 }}
-                        >
-                          <Text style={{ color: "#EF4444", fontWeight: "700" }}>
-                            Cancel
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
-                    <Text style={styles.hintText}>
-                      {generatingProduct
-                        ? "Please wait while we prepare the product information."
-                        : "Review the generated information before saving."}
-                    </Text>
+                {["error", "failed", "cancelled", "done"].includes(agentActivity.at(-1)?.status) && !generatingProduct && (
+                  <View style={styles.agentActivityPanel}>
+                    <Text style={styles.hintText}>{agentActivity.at(-1)?.status === "error"
+                      ? draftFailureMessage({ message: agentActivity.at(-1)?.message })
+                      : agentActivity.at(-1)?.message}</Text>
                   </View>
                 )}
 
@@ -9523,24 +9471,6 @@ const buildSellerAdminStyles = (c) =>
       borderWidth: 1,
       borderColor: c.border,
       gap: 7,
-    },
-    agentActivityHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      marginBottom: 2,
-    },
-    agentActivityTitle: { fontSize: 12, fontWeight: "800" },
-    agentActivityRow: {
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 7,
-    },
-    agentActivityText: {
-      flex: 1,
-      color: c.muted,
-      fontSize: 11.5,
-      lineHeight: 16,
     },
     submitButton: {
       marginTop: 20,
