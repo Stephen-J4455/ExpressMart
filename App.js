@@ -22,6 +22,7 @@ import {
   Image,
 } from "react-native";
 import { Ionicons, Octicons } from "@expo/vector-icons";
+import { BlurTargetView, BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   SafeAreaProvider,
@@ -29,7 +30,7 @@ import {
 } from "react-native-safe-area-context";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import Reanimated, { useSharedValue, useAnimatedStyle, withTiming } from "react-native-reanimated";
+import Reanimated, { useSharedValue, useAnimatedStyle, withSpring, withTiming } from "react-native-reanimated";
 import { subscribeTabBarVisibility } from "./src/utils/tabBarAutoHide";
 import { radius } from "./src/theme/colors";
 import * as Linking from "expo-linking";
@@ -124,7 +125,74 @@ const MOBILE_TAB_BAR_PADDING_BOTTOM = 10;
 const COLLAPSED_SIDEBAR_WIDTH = 76;
 const useNativeAnimationDriver = Platform.OS !== "web";
 
+const GLASS_INSET = 4;
+const androidGlass = Platform.OS === "android" && Platform.Version >= 31;
+
+function NavGlass({ dark, target, accent = false }) {
+  const blurProps = {
+    tint: dark ? "dark" : "light",
+    ...(androidGlass ? { blurTarget: target, blurMethod: "dimezisBlurViewSdk31Plus" } : {}),
+  };
+  return (
+    <View pointerEvents="none" style={tabStyles.glassClip}>
+      {/* Magnify the lighter blur around the rim, keeping the center diffuse. */}
+      <BlurView {...blurProps} intensity={24} style={tabStyles.glassLens} />
+      <View style={tabStyles.glassCore}>
+        <BlurView {...blurProps} intensity={48} style={StyleSheet.absoluteFill} />
+      </View>
+      <LinearGradient
+        colors={dark
+          ? ["rgba(126,144,181,.32)", "rgba(18,24,40,.36)", accent ? "rgba(185,52,106,.45)" : "rgba(59,66,107,.36)"]
+          : ["rgba(255,255,255,.62)", "rgba(244,247,255,.21)", accent ? "rgba(255,158,197,.46)" : "rgba(255,222,242,.36)"]}
+        start={{ x: 0.1, y: 0 }}
+        end={{ x: 0.85, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
+    </View>
+  );
+}
+
+function LiquidTabBubble({ index, count, dark }) {
+  const position = useSharedValue(index);
+  const step = useSharedValue(0);
+  useEffect(() => {
+    position.value = withSpring(index, { damping: 19, stiffness: 235, mass: 0.85 });
+  }, [index, position]);
+
+  const motion = useAnimatedStyle(() => {
+    const stretch = Math.min(1, Math.abs(index - position.value));
+    return {
+      transform: [
+        { translateX: position.value * step.value },
+        { scaleX: 1 + stretch * 0.24 },
+        { scaleY: 1 - stretch * 0.12 },
+      ],
+    };
+  }, [index]);
+
+  return (
+    <View pointerEvents="none" style={tabStyles.bubbleTrack}
+      onLayout={event => { step.value = event.nativeEvent.layout.width / count; }}>
+      <Reanimated.View style={[{ width: `${100 / count}%` }, tabStyles.bubbleSlot, motion]}>
+        <LinearGradient
+          colors={dark
+            ? ["rgba(255,255,255,.32)", "rgba(255,134,193,.12)", "rgba(255,168,218,.25)"]
+            : ["rgba(255,255,255,.98)", "rgba(255,182,216,.30)", "rgba(255,220,237,.80)"]}
+          start={{ x: 0.25, y: 0 }}
+          end={{ x: 0.7, y: 1 }}
+          style={[tabStyles.bubble, {
+            borderColor: dark ? "rgba(255,255,255,.30)" : "rgba(255,255,255,.96)",
+          }]}
+        />
+      </Reanimated.View>
+    </View>
+  );
+}
+
 const TabNavigator = () => {
+  const [targets] = React.useState(() => Object.fromEntries(
+    ["Home", "Feed", "Chats", "Cart", "Account"].map(name => [name, React.createRef()])
+  ));
   const { items } = useCart();
   const cartCount = items.reduce((sum, item) => sum + item.quantity, 0);
   const { unreadTotal: chatUnread } = useChat();
@@ -178,6 +246,11 @@ const TabNavigator = () => {
 
   return (
     <Tab.Navigator
+      screenLayout={androidGlass ? ({ route, children }) => (
+        <BlurTargetView ref={targets[route.name]} style={{ flex: 1 }}>
+          {children}
+        </BlurTargetView>
+      ) : undefined}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.primary,
@@ -209,7 +282,7 @@ const TabNavigator = () => {
             onHoverChange={handleSidebarHover}
           />
         ) : (
-          <DefaultTabBar {...props} cartCount={cartCount} totalUnread={totalUnread} />
+          <DefaultTabBar {...props} targets={targets} cartCount={cartCount} totalUnread={totalUnread} />
         )
       }
     >
@@ -257,7 +330,7 @@ const TransitionedAccountScreen = withTabTransition(AccountScreen);
  *  navigation.navigate("Main", { screen: "Account" }) deep-links keep working.
  *  Auto-hides when tab screens report upward scrolling and slides back in on
  *  downward scrolling (see src/utils/tabBarAutoHide.js). */
-const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread }) => {
+const DefaultTabBar = ({ targets, state, descriptors, navigation, cartCount, totalUnread }) => {
   const insets = useSafeAreaInsets();
   const bottomInset = insets.bottom > 0 ? insets.bottom : 0;
   const { colors, isDark } = useTheme();
@@ -272,10 +345,6 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
     opacity: visibility.value,
   }));
   const selectedTabScale = useRef(new Animated.Value(1)).current;
-  const activeIndicatorX = useRef(new Animated.Value(0)).current;
-  const floatingBubbleX = useRef(new Animated.Value(0)).current;
-  const floatingBubbleStretch = useRef(new Animated.Value(1)).current;
-  const [pillWidth, setPillWidth] = React.useState(0);
   const focusedKey = state.routes[state.index]?.key;
 
   useEffect(() => {
@@ -298,61 +367,14 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
 
   // Account is rendered in the Home header — keep the route, drop the tab.
   const tabs = state.routes.filter((route) => route.name !== "Account");
-  const dockedItemCount = tabs.length + 1;
-  const focusedTabIndex = Math.max(
-    0,
-    tabs.findIndex((route) => route.key === focusedKey),
-  );
-  const dockedItemWidth = pillWidth > 0 ? (pillWidth - 8) / dockedItemCount : 0;
-  const floatingTabWidth = pillWidth > 0 ? (pillWidth - 12) / tabs.length : 0;
-
-  useEffect(() => {
-    if (!isDocked || !dockedItemWidth) return;
-    Animated.spring(activeIndicatorX, {
-      toValue: focusedTabIndex * dockedItemWidth,
-      speed: 18,
-      bounciness: 11,
-      useNativeDriver: useNativeAnimationDriver,
-    }).start();
-  }, [
-    activeIndicatorX,
-    dockedItemWidth,
-    focusedTabIndex,
-    isDocked,
-  ]);
-
-  useEffect(() => {
-    if (isDocked || !floatingTabWidth) return;
-    floatingBubbleStretch.setValue(1.16);
-    Animated.parallel([
-      Animated.spring(floatingBubbleX, {
-        toValue: focusedTabIndex * floatingTabWidth,
-        speed: 16,
-        bounciness: 12,
-        useNativeDriver: useNativeAnimationDriver,
-      }),
-      Animated.spring(floatingBubbleStretch, {
-        toValue: 1,
-        speed: 20,
-        bounciness: 10,
-        useNativeDriver: useNativeAnimationDriver,
-      }),
-    ]).start();
-  }, [
-    floatingBubbleStretch,
-    floatingBubbleX,
-    floatingTabWidth,
-    focusedTabIndex,
-    isDocked,
-  ]);
-
-  // Theme-aware pill surface: near-white glass in light mode; in dark mode the
-  // app theme's DARK BACKGROUND token (colors.background = #070B14) instead of
-  // a hard-coded charcoal. Shared by the tab pill and the AI button.
-  const pillSurface = isDark ? colors.background : "rgba(255, 255, 255, 0.98)";
-  const pillBorder = isDark ? "rgba(255, 255, 255, 0.08)" : colors.border;
+  const selectedIndex = tabs.findIndex(tab => tab.key === focusedKey);
+  const glassTarget = targets[state.routes[state.index].name];
+  const glassStyle = {
+    borderColor: isDark ? "rgba(255,255,255,.24)" : "rgba(255,255,255,.92)",
+    backgroundColor: isDark ? "rgba(8,12,24,.22)" : "rgba(247,249,255,.22)",
+  };
   const activeColor = colors.primary;
-  const inactiveColor = colors.muted;
+  const inactiveColor = isDocked ? colors.muted : isDark ? "#EDF1FF" : "#35425B";
 
   return (
     <Reanimated.View
@@ -372,40 +394,14 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
         <View
           style={[
             tabStyles.pill,
-            isDocked && tabStyles.pillDocked,
-            { backgroundColor: pillSurface, borderColor: pillBorder },
+            isDocked
+              ? [tabStyles.pillDocked, { backgroundColor: isDark ? colors.background : "rgba(255,255,255,.98)" }]
+              : glassStyle,
           ]}
-          onLayout={(event) => setPillWidth(event.nativeEvent.layout.width)}
         >
-          {isDocked && dockedItemWidth > 0 && (
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                tabStyles.dockedActiveIndicator,
-                {
-                  width: dockedItemWidth,
-                  transform: [{ translateX: activeIndicatorX }],
-                  backgroundColor: activeColor,
-                },
-              ]}
-            />
-          )}
-          {!isDocked && floatingTabWidth > 0 && (
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                tabStyles.floatingActiveBubble,
-                {
-                  width: floatingTabWidth,
-                  transform: [
-                    { translateX: floatingBubbleX },
-                    { scaleX: floatingBubbleStretch },
-                  ],
-                  backgroundColor: colors.primary + "18",
-                  borderColor: colors.primary + "35",
-                },
-              ]}
-            />
+          {!isDocked && <NavGlass dark={isDark} target={glassTarget} />}
+          {!isDocked && selectedIndex >= 0 && (
+            <LiquidTabBubble index={selectedIndex} count={tabs.length} dark={isDark} />
           )}
           {tabs.map((route) => {
             const { options } = descriptors[route.key];
@@ -427,21 +423,6 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
                 style={({ pressed }) => [
                   tabStyles.tab,
                   isDocked && tabStyles.dockedTab,
-                  // Active tab matches the header icon buttons: soft primary
-                  // tint fill + primary border (same recipe as the FeedProduct
-                  // "Add to Cart" pill).
-                  isFocused && [
-                    tabStyles.tabActive,
-                    isDocked && tabStyles.dockedTabActive,
-                    {
-                      backgroundColor: "transparent",
-                      borderColor: "transparent",
-                    },
-                  ],
-                  isDocked && {
-                    backgroundColor: "transparent",
-                    borderColor: "transparent",
-                  },
                   pressed && tabStyles.tabPressed,
                 ]}
                 accessibilityRole="button"
@@ -456,11 +437,17 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
                     },
                   ]}
                 >
-                  {options.tabBarIcon({
-                    color,
-                    size: isDocked ? 19 : 24,
-                    focused: isFocused,
-                  })}
+                  {isDocked && isFocused ? (
+                    <View style={tabStyles.activeLogo}>
+                      <Image
+                        accessible={false}
+                        source={require("./assets/tagit-tab.png")}
+                        style={tabStyles.logoArtwork}
+                      />
+                    </View>
+                  ) : (
+                    options.tabBarIcon({ color, size: isDocked ? 19 : 24, focused: isFocused })
+                  )}
                   {isDocked && (
                     <Text
                       style={[
@@ -548,21 +535,14 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
           onPress={() => navigation.navigate("TagAI")}
           style={({ pressed }) => [
             tabStyles.aiButton,
-            { backgroundColor: pillSurface, borderColor: pillBorder },
+            glassStyle,
             pressed && tabStyles.tabPressed,
           ]}
           accessibilityRole="button"
           accessibilityLabel="TagAI"
         >
-          <LinearGradient
-            colors={[colors.gradientStart, colors.accent]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={[
-              tabStyles.aiIconBackground,
-              isDocked && tabStyles.aiIconBackgroundDocked,
-            ]}
-          >
+          <NavGlass dark={isDark} target={glassTarget} accent />
+          <View style={tabStyles.aiIconBackground}>
             <Image
               source={
                 isDark
@@ -572,7 +552,7 @@ const DefaultTabBar = ({ state, descriptors, navigation, cartCount, totalUnread 
               style={tabStyles.aiIcon}
               resizeMode="contain"
             />
-          </LinearGradient>
+          </View>
         </Pressable>}
       </View>
     </Reanimated.View>
@@ -602,18 +582,33 @@ const tabStyles = StyleSheet.create({
     gap: 0,
     alignItems: "stretch",
   },
+  glassClip: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: radius.full,
+    overflow: "hidden",
+  },
+  glassLens: {
+    ...StyleSheet.absoluteFillObject,
+    transform: [{ scaleX: 1.05 }, { scaleY: 1.22 }],
+  },
+  glassCore: {
+    ...StyleSheet.absoluteFillObject,
+    top: 3, bottom: 3, left: 3, right: 3,
+    borderRadius: radius.full,
+    overflow: "hidden",
+  },
   pill: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     borderRadius: radius.full,
     borderWidth: 1,
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    shadowColor: "#000",
+    paddingVertical: 2,
+    paddingHorizontal: GLASS_INSET,
+    shadowColor: "#15203E",
     shadowOpacity: 0.18,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
     elevation: 8,
   },
   pillDocked: {
@@ -630,10 +625,8 @@ const tabStyles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 12,
+    minHeight: 48,
     borderRadius: radius.full,
-    // Transparent border reserved on every tab so the active tab's primary
-    // border doesn't shift layout when it appears.
     borderWidth: 1,
     borderColor: "transparent",
   },
@@ -643,32 +636,40 @@ const tabStyles = StyleSheet.create({
     borderRadius: 0,
     borderWidth: 0,
   },
-  dockedTabActive: {
-    backgroundColor: "transparent",
-  },
   dockedAiTab: {
     borderBottomWidth: 0,
   },
-  dockedActiveIndicator: {
+  bubbleTrack: {
     position: "absolute",
-    left: 4,
-    bottom: 0,
-    height: 3,
-    borderRadius: 3,
-    zIndex: 3,
+    left: GLASS_INSET, right: GLASS_INSET,
+    top: GLASS_INSET, bottom: GLASS_INSET,
   },
-  floatingActiveBubble: {
-    position: "absolute",
-    left: 6,
-    top: 6,
-    bottom: 6,
+  bubbleSlot: {
+    height: "100%",
+    alignItems: "center",
+  },
+  bubble: {
+    width: "100%",
+    height: "100%",
     borderRadius: radius.full,
     borderWidth: 1,
-    zIndex: 0,
-    overflow: "hidden",
+    shadowColor: "#B43173",
+    shadowOpacity: 0.20,
+    shadowOffset: { width: 0, height: 3 },
+    shadowRadius: 6,
   },
-  tabActive: {
-    // backgroundColor applied inline from the theme (light/dark aware)
+  activeLogo: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  logoArtwork: {
+    // Clip the black margin around the supplied rounded artwork.
+    width: 31,
+    height: 31,
   },
   tabPressed: {
     opacity: 0.6,
@@ -690,10 +691,10 @@ const tabStyles = StyleSheet.create({
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-    shadowColor: "#000",
+    shadowColor: "#15203E",
     shadowOpacity: 0.18,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 6 },
     elevation: 8,
   },
   aiIcon: {
